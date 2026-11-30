@@ -2,7 +2,8 @@
 
     .venv\\Scripts\\python.exe live_test.py                     read tier only
     .venv\\Scripts\\python.exe live_test.py --writes            read tier + write tier (W1)
-    .venv\\Scripts\\python.exe live_test.py --writes --orientation 1   also W2 (social clip)
+    .venv\\Scripts\\python.exe live_test.py --writes --social   also W2 (social clip, paid AI rendering)
+    .venv\\Scripts\\python.exe live_test.py --writes --social --orientation square
     .venv\\Scripts\\python.exe live_test.py -k sweep            any extra arguments go to pytest
 
 The suite refuses to run unless secrets.yaml points at demo.cloud.snapstream.com. It prints only
@@ -25,7 +26,8 @@ ROOT = Path(__file__).resolve().parent
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Run the SnapStream live integration suite.")
     ap.add_argument("--writes", action="store_true", help="also run the write tier (at most 2 clips, deleted afterwards)")
-    ap.add_argument("--orientation", type=int, default=None, help="AiClipOrientation integer for W2 (social clip)")
+    ap.add_argument("--social", action="store_true", help="also run W2, the Create for Social clip (needs --writes; paid AI rendering)")
+    ap.add_argument("--orientation", default=None, help="W2 orientation: vertical (default), horizontal, square, or 0, 1, 2")
     ap.add_argument("--report", default=None, help="report base path (default live_reports/<UTC timestamp>)")
     args, extra = ap.parse_known_args(argv)
 
@@ -44,6 +46,8 @@ def main(argv=None) -> int:
     ]
     if args.writes:
         cmd.append("--live-writes")
+    if args.social:
+        cmd.append("--live-social")
     if args.orientation is not None:
         cmd += ["--orientation", str(args.orientation)]
     cmd += extra

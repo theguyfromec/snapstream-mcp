@@ -766,7 +766,8 @@ class LiveReport:
             f"- Started (UTC): {m.get('started')}",
             f"- Finished (UTC): {m.get('finished')}",
             f"- Host: {m.get('host')}",
-            f"- Tiers: read{' + write' if m.get('writes') else ''}" + (f", orientation {m.get('orientation')}" if m.get("orientation") is not None else ""),
+            f"- Tiers: read{' + write' if m.get('writes') else ''}{' + social' if m.get('social') else ''}"
+            + (f", orientation {m.get('orientation')}" if m.get("social") and m.get("orientation") is not None else ""),
             f"- Run stamp: {m.get('run_stamp')}",
             "",
             "## Tests",

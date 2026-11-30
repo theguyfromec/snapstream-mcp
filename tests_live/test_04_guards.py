@@ -55,7 +55,10 @@ def test_random_guid_transcript_not_found(live):
     assert out.get("kind") == "not_found_or_no_access", f"random GUID transcript: kind={out.get('kind')}"
     calls = _calls(live, mark)
     assert "Library/GetTranscript" not in calls, "GetTranscript was called although the permission check failed"
-    assert calls == ["Library/GetMediaItem"], f"expected only the GetMediaItem guard call, got {calls}"
+    # GetMediaItem either faults (refused at once) or returns nothing (then the archived lookup runs).
+    assert calls in (["Library/GetMediaItem"], ["Library/GetMediaItem", "Library/GetArchivedMediaItem"]), (
+        f"expected only the GetMediaItem (and GetArchivedMediaItem) guard calls, got {calls}"
+    )
     live.assert_no_leaks(out, "ss_get_transcript random GUID")
 
 

@@ -2,12 +2,14 @@
 
 Live integration suite against the SnapStream instance in secrets.yaml. Nothing runs without
 --live: every test in tests_live is skipped at collection, so no config is read and no call is
-made. The write tier also needs --live-writes; W2 (social clip) also needs --orientation.
+made. The write tier also needs --live-writes; W2 (social clip) also needs --live-social.
 
 Options:
   --live            run the read tier against the configured instance
   --live-writes     also run the write tier (at most 2 commits plus their deletes)
-  --orientation N   AiClipOrientation integer for W2 (social clip); W2 skips without it
+  --live-social     also run W2, the Create for Social clip (needs --live-writes; it starts
+                    paid AI rendering, so it is a separate opt-in)
+  --orientation O   W2 orientation: vertical (default), horizontal, square, or 0, 1, 2
   --report PATH     report base path (default live_reports/<UTC timestamp>); .md and .json are written
 
 Safety:
@@ -92,8 +94,10 @@ def pytest_addoption(parser):
                 help="Run tests_live against the instance in secrets.yaml (read tier).")
     g.addoption("--live-writes", action="store_true", default=False,
                 help="Also run the write tier (needs --live): at most 2 clip commits, each deleted afterwards.")
-    g.addoption("--orientation", type=int, default=None,
-                help="AiClipOrientation integer for the W2 social clip test; W2 is skipped without it.")
+    g.addoption("--live-social", action="store_true", default=False,
+                help="Also run W2, the Create for Social clip (needs --live-writes). It starts paid AI rendering.")
+    g.addoption("--orientation", default="vertical",
+                help="W2 orientation: vertical (default), horizontal, square, or the integer 0, 1 or 2.")
     g.addoption("--report", default=None,
                 help="Report base path; .md and .json are written (default live_reports/<UTC timestamp>).")
 
@@ -127,7 +131,8 @@ def pytest_configure(config):
         "started": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "run_stamp": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "writes": bool(_opt(config, "--live-writes", False)),
-        "orientation": _opt(config, "--orientation"),
+        "social": bool(_opt(config, "--live-social", False)),
+        "orientation": _opt(config, "--orientation", "vertical") if _opt(config, "--live-social", False) else None,
     })
 
 
@@ -194,7 +199,8 @@ def live(pytestconfig) -> LiveSession:
         expected_host=expected,
         options={
             "writes": bool(_opt(pytestconfig, "--live-writes", False)),
-            "orientation": _opt(pytestconfig, "--orientation"),
+            "social": bool(_opt(pytestconfig, "--live-social", False)),
+            "orientation": _opt(pytestconfig, "--orientation", "vertical"),
             "allowed_names": sorted(allowed),
         },
     )

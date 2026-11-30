@@ -5,7 +5,8 @@ the client maps to:
 
   W1  standard clip: ss_stage_clip kind "clip", 10 s from 60 s in, commit, poll the task list,
       find the clip under its parent, check title and length.
-  W2  social clip (only with --orientation): the same through kind "social", Subtitles true.
+  W2  social clip (only with --live-social as well, since it starts paid AI rendering): the same
+      through kind "social", Subtitles true, orientation from --orientation (default vertical).
 
 The tier is gated twice on --live-writes: the write_run fixture skips without it, and the write
 firewall refuses every write unless the run was started with it. The collection-time skip marker
@@ -406,10 +407,16 @@ def test_w1_standard_clip(live, write_run):
 
 
 def test_w2_social_clip(live, write_run):
-    orientation = live.options.get("orientation")
-    if orientation is None:
-        pytest.skip("W2 needs --orientation (the AiClipOrientation value is unresolved; pass the one to test)")
+    if not live.options.get("social"):
+        pytest.skip("W2 needs --live-social as well (Create for Social starts paid AI rendering)")
+    raw = live.options.get("orientation") or "vertical"
+    orientation = int(raw) if str(raw).strip().isdigit() else str(raw).strip()
+    try:
+        value = server._orientation_value(orientation)
+    except ValueError as exc:
+        pytest.fail(f"bad --orientation: {exc}", pytrace=False)
+    name = {v: n for n, v in server.ORIENTATION_VALUES.items()}[value]
     _clip_flow(
-        live, write_run, kind="social", suffix=" social", orientation=int(orientation), subtitles=True,
-        needles=((f"Orientation: {int(orientation)}", "orientation line"), ("Subtitles:   True", "subtitles line")),
+        live, write_run, kind="social", suffix=" social", orientation=orientation, subtitles=True,
+        needles=((f"Orientation: {value} ({name})", "orientation line"), ("Subtitles:   True", "subtitles line")),
     )
