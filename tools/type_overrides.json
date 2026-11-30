@@ -34,7 +34,7 @@
     "LanguageTrackIds": {"status": "sent", "description": "Sent as []."},
     "BookmarkId": {"status": "sent", "description": "Sent as the empty GUID."},
     "VariantId": {"status": "sent", "description": "Sent as the empty GUID (the original)."},
-    "Orientation": {"status": "used (social)", "description": "UNRESOLVED: the spec says 0 = Vertical, 1 = Horizontal, 2 = Square; a live test rendered 1 as vertical 1080x1920. Confirm before relying on a value."},
+    "Orientation": {"status": "used (social)", "description": "0 = Vertical, 1 = Horizontal, 2 = Square (confirmed against the source). A dropped field (wrong case, or outside clipProperties) falls back to 0. Builds older than June 4 have no Orientation field."},
     "Layout": {"status": "sent (social)", "description": "0 = Auto was used in a working request."},
     "Subtitles": {"status": "used (social)", "description": "Capital S. Lowercase 'subtitles' is dropped without an error."},
     "SubtitleTemplateId": {"status": "used (social)", "description": "For example blocky-bounce or classic; the full list is unknown."},

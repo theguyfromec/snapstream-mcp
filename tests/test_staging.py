@@ -367,7 +367,7 @@ def test_commit_outcome_classification(stager, cat_client, api, settings, route,
 
 def test_verify_hint_mapping():
     assert "GetTaskLists" in verify_hint("AiClipDesigner") and "ss_get_job" in verify_hint("DesignExistingClip")
-    assert "GetRecordingJobs" in verify_hint("RecordShow")
+    assert verify_hint("RecordShow") == "Re-read the object before retrying."  # not an API method
     assert verify_hint("SaveBookmark") == "Re-read the object before retrying."
     # Every task-list creator, the "Check with <read>" wording, and alerts.
     for m in ("TranscribeRecording", "ClipAndSlack", "ExportFile", "ClipFile"):
@@ -414,14 +414,77 @@ def test_guid_write_with_a_guid_is_committed(stager, cat_client, api, settings, 
 
 
 # ------------------------------------------------------ fault classification (WS-2)
-def test_record_airing_already_scheduled_is_already_done(stager, cat_client, api, settings):
+def test_no_already_done_status_remains():
+    import snapstream_mcp.staging as staging_mod
+
+    for name in ("RECORDING_METHODS", "ALREADY_SCHEDULED_RE"):
+        assert not hasattr(staging_mod, name), name
+    src = open(staging_mod.__file__, encoding="utf-8").read()
+    assert "already_done" not in src and "RecordShow" not in src
+
+
+def test_record_airing_fault_mentioning_scheduled_is_a_plain_error(stager, cat_client, api, settings):
+    # RecordAiring never throws "already scheduled"; any fault from it is an ordinary method fault.
     api.routes[("Scheduler", "RecordAiring")] = httpx.Response(
         200, content=b"", headers={"CustomError": _b64("This airing is already scheduled to record.")}
     )
     out = _commit(stager, cat_client, "Scheduler", "RecordAiring", {"seriesId": GUID, "airingId": GUID})
-    assert out["status"] == "already_done", out
-    assert "GetRecordingJobs" in out["verify_hint"] and "already scheduled" in out["note"]
-    assert _events(settings)[-1]["event"] == "commit_already_done"
+    assert out["status"] == "error" and out["kind"] == "api_fault", out
+    assert "GetRecordingJobs" in out["verify_hint"] and "may have run" in out["note"]
+    events = [e["event"] for e in _events(settings)]
+    assert events[-1] == "commit_error" and "commit_already_done" not in events
+
+
+# The CustomError header carries only the exception message (no stack frames), for example the
+# permission check in BaseBusinessObject: "Ticket <...> without proper permissions passed to method: X".
+# Each template names the called method, so the refusal is the called method's own permission check.
+PERMISSION_MESSAGES = [
+    "Ticket 6b1f0c2e-1111-2222-3333-444455556666 without proper permissions passed to method: {method}",
+    "Ticket 6b1f0c2e without proper permissions passed to method: {method}.",
+    "TICKET X WITHOUT PROPER PERMISSIONS PASSED TO METHOD: {upper}",
+    "ticket x without  proper\tpermissions passed to method: {lower}",
+]
+
+
+@pytest.mark.parametrize("message", PERMISSION_MESSAGES)
+@pytest.mark.parametrize("service,method,params", [
+    ("TaskManager", "ClipFile", clip_props()),
+    ("Scheduler", "RecordAiring", {"seriesId": GUID, "airingId": GUID}),
+    ("Library", "DeleteMediaItem", {"itemId": GUID}),
+], ids=["clip", "record_airing", "delete"])
+def test_permission_denied_message_is_not_committed(stager, cat_client, api, settings, message, service, method, params):
+    message = message.format(method=method, upper=method.upper(), lower=method.lower())
+    api.routes[(service, method)] = httpx.Response(200, content=b"", headers={"CustomError": _b64(message)})
+    out = _commit(stager, cat_client, service, method, params)
+    assert out["status"] == "error" and out["kind"] == "api_fault", out
+    assert "Not committed" in out["note"] and "may have run" not in out["note"] and "verify_hint" not in out
+    assert _events(settings)[-1]["event"] == "commit_error"
+
+
+@pytest.mark.parametrize("service,method,params,named,verify", [
+    ("TaskManager", "ClipFile", clip_props(), "GetMediaItem", "GetTaskLists"),
+    ("Scheduler", "RecordAiring", {"seriesId": GUID, "airingId": GUID}, "GetAiring", "GetRecordingJobs"),
+], ids=["clip_nested_get_media_item", "record_airing_nested_get_airing"])
+def test_permission_refusal_naming_another_method_may_have_run(
+    stager, cat_client, api, settings, service, method, params, named, verify
+):
+    # A refusal of a different method may come from a nested call made after part of the write ran,
+    # so it is reported as "may have run" with a verify_hint, not "Not committed".
+    message = f"Ticket x without proper permissions passed to method: {named}"
+    api.routes[(service, method)] = httpx.Response(200, content=b"", headers={"CustomError": _b64(message)})
+    out = _commit(stager, cat_client, service, method, params)
+    assert out["status"] == "error" and out["kind"] == "api_fault", out
+    assert "may have run" in out["note"] and "Not committed" not in out["note"]
+    assert verify in out["verify_hint"]
+    assert _events(settings)[-1]["event"] == "commit_error"
+
+
+def test_ordinary_method_fault_still_may_have_run(stager, cat_client, api):
+    api.routes[("TaskManager", "ClipFile")] = httpx.Response(
+        200, content=b"", headers={"CustomError": _b64("Source file could not be opened.")}
+    )
+    out = _commit(stager, cat_client, "TaskManager", "ClipFile", clip_props())
+    assert out["status"] == "error" and "may have run" in out["note"] and "GetTaskLists" in out["verify_hint"]
 
 
 def test_permission_inspector_fault_is_definitely_not_committed(stager, cat_client, api):

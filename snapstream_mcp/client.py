@@ -59,8 +59,9 @@ class SnapStreamError(Exception):
 
     sent is True when the request may have reached the server (a read timeout or a connection
     dropped after sending), False when it certainly did not, None when not applicable.
-    before_execution is True for a fault raised by the gateway's permission inspector, which runs
-    before the method itself, so nothing was changed."""
+    before_execution is True for a permission refusal raised before the method body runs (the
+    "without proper permissions passed to method: <name>" message naming the called method, or the
+    gateway permission inspector in a stack trace), so nothing was changed."""
 
     def __init__(
         self,
@@ -283,7 +284,34 @@ def body_fault(resp: httpx.Response, redact: Optional[Callable[[str], str]] = No
     return msg
 
 
-_PRE_EXECUTION_FAULT = re.compile(r"CheckParameterPermissions|GatewayTicketPermissionInspector")
+# A permission refusal raised before the method body runs. The CustomError header carries only the
+# exception message, for example "Ticket <...> without proper permissions passed to method: X"
+# (BaseBusinessObject's permission check), so the message text is the primary signal. The message
+# names the refused method; a refusal of some other method can come from a nested call made after
+# part of the called method already ran, so it only counts when the name matches the called method.
+# The inspector class names only appear in stack traces (a fault body), so they are a secondary signal.
+_PERMISSION_MESSAGE = re.compile(
+    r"without\s+proper\s+permissions\s+passed\s+to\s+method(?:\s*:\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?",
+    re.I,
+)
+_PERMISSION_INSPECTOR = re.compile(r"CheckParameterPermissions|GatewayTicketPermissionInspector", re.I)
+
+
+def is_pre_execution_fault(text: str, method: str | None = None) -> bool:
+    """True when a fault message shows the call was refused before the method ran.
+
+    When the permission message names a method and `method` (the method that was called) is given,
+    every named method must equal it (case-insensitive, ignoring any "Service." prefix); a refusal
+    naming another method may come from a nested call after part of the write ran, so it is False.
+    A permission message without a parsable name, or no `method` to compare, counts as before."""
+    text = text or ""
+    names = [m.group(1) for m in _PERMISSION_MESSAGE.finditer(text)]
+    if names:
+        if method is None:
+            return True
+        called = method.rsplit(".", 1)[-1].lower()
+        return all(n is None or n.rsplit(".", 1)[-1].lower() == called for n in names)
+    return bool(_PERMISSION_INSPECTOR.search(text))
 
 
 def _fault_hint(message: str) -> str:
@@ -634,7 +662,7 @@ class SnapStreamClient:
                     method=method,
                     request_id=rid,
                     sent=True,
-                    before_execution=bool(_PRE_EXECUTION_FAULT.search(full)),
+                    before_execution=is_pre_execution_fault(full, method),
                 )
         if 200 <= status < 300:
             if not resp.content or not resp.content.strip():

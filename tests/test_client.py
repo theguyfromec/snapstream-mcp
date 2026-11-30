@@ -342,6 +342,74 @@ def test_custom_error_header_with_body_and_trace(cfg, api, clock):
     assert "authTicket" in msg  # NullReference hint
 
 
+@pytest.mark.parametrize("message,before", [
+    ("Ticket 6b1f0c2e-1111-2222-3333-444455556666 without proper permissions passed to method: GetMediaItem", True),
+    ("ticket abc WITHOUT PROPER PERMISSIONS PASSED TO METHOD: getmediaitem", True),
+    ("Ticket abc without proper\r\npermissions passed to method: GetMediaItem.", True),
+    ("Ticket abc without proper permissions passed to method: Library.GetMediaItem", True),
+    ("Ticket abc without proper permissions passed to method", True),  # no name to compare
+    # A refusal naming another method may come from a nested call after the called method started.
+    ("Ticket abc without proper permissions passed to method: ClipFile", False),
+    ("Ticket abc without proper permissions passed to method: GetMediaItems", False),
+    ("Ticket abc without proper\r\npermissions passed to method: X", False),
+    (TRACE, True),  # class names in a stack trace: the secondary signal
+    ("Error in SnapStream.Gateway.GatewayTicketPermissionInspector", True),
+    ("Access denied to item.", False),
+    ("Object reference not set to an instance of an object.", False),
+    ("The user has no permissions for this folder.", False),
+])
+def test_before_execution_from_custom_error_message(cfg, api, clock, message, before):
+    c = make_client(cfg, api, clock)
+    api.routes[("Library", "GetMediaItem")] = httpx.Response(200, content=b"", headers={"CustomError": _b64(message)})
+    with pytest.raises(SnapStreamError) as ei:
+        run(c.call("Library", "GetMediaItem", {"itemId": "x"}))
+    assert ei.value.kind == "api_fault" and ei.value.before_execution is before
+
+
+def test_permission_message_in_fault_body_marks_before_execution(cfg, api, clock):
+    c = make_client(cfg, api, clock)
+    body = (
+        "<Fault><faultstring>Ticket abc without proper permissions passed to method: GetMediaItem</faultstring></Fault>"
+    )
+    api.routes[("Library", "GetMediaItem")] = httpx.Response(200, text=body, headers={"content-type": "text/xml"})
+    with pytest.raises(SnapStreamError) as ei:
+        run(c.call("Library", "GetMediaItem", {"itemId": "x"}))
+    assert ei.value.kind == "api_fault" and ei.value.before_execution is True
+
+
+def test_permission_message_naming_another_method_in_fault_body_is_not_before_execution(cfg, api, clock):
+    # A stack trace from a nested call carries the inspector class names too; the named method
+    # still decides, so the fault is not treated as refused before the called method ran.
+    c = make_client(cfg, api, clock)
+    body = (
+        "<Fault><faultstring>Ticket abc without proper permissions passed to method: GetMediaItem"
+        "   at SnapStream.BusinessObjects.BaseBusinessObject.CheckParameterPermissions()</faultstring></Fault>"
+    )
+    api.routes[("TaskManager", "ClipFile")] = httpx.Response(200, text=body, headers={"content-type": "text/xml"})
+    with pytest.raises(SnapStreamError) as ei:
+        run(c.call("TaskManager", "ClipFile", {"clipProperties": {}}))
+    assert ei.value.kind == "api_fault" and ei.value.before_execution is False
+
+
+@pytest.mark.parametrize("text,method,before", [
+    ("Ticket t without proper permissions passed to method: ClipFile", "ClipFile", True),
+    ("Ticket t without proper permissions passed to method: CLIPFILE", "clipfile", True),
+    ("Ticket t without proper permissions passed to method: TaskManager.ClipFile", "ClipFile", True),
+    ("Ticket t without proper permissions passed to method: GetMediaItem", "ClipFile", False),
+    ("Ticket t without proper permissions passed to method: GetMediaItem", None, True),  # nothing to compare
+    ("Ticket t without proper permissions passed to method:", "ClipFile", True),  # no parsable name
+    ("a: Ticket t without proper permissions passed to method: ClipFile; "
+     "b: Ticket t without proper permissions passed to method: GetMediaItem", "ClipFile", False),
+    ("   at SnapStream.Gateway.GatewayTicketPermissionInspector.AfterReceiveRequest()", "ClipFile", True),
+    ("Source file could not be opened.", "ClipFile", False),
+    ("", "ClipFile", False),
+])
+def test_is_pre_execution_fault_compares_named_method(text, method, before):
+    from snapstream_mcp.client import is_pre_execution_fault
+
+    assert is_pre_execution_fault(text, method) is before
+
+
 def test_custom_error_jwt_is_redacted(cfg, api, clock):
     jwt = "eyJhbGciOiJSUzI1NiJ9.eyJjbGllbnRfaWQiOiJ4eXoifQ.c2lnbmF0dXJlLXZhbHVl"
     c = make_client(cfg, api, clock)

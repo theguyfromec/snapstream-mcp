@@ -403,7 +403,51 @@ def test_permission_guard_refuses_unseen_items(rt, api, call, media_route):
     api.routes[("Library", "GetMediaItem")] = media_route
     out = run(call())
     assert out["kind"] == "not_found_or_no_access", out
-    assert all(p == "Library/GetMediaItem" for p in api.paths())  # the guarded method was never called
+    # The guarded method was never called. A fault stops at GetMediaItem; nothing returned falls
+    # back to GetArchivedMediaItem, which (default mock route) returns nothing either.
+    faulted = isinstance(media_route, httpx.Response) and (media_route.status_code >= 400 or "CustomError" in media_route.headers)
+    expected = ["Library/GetMediaItem"] if faulted else ["Library/GetMediaItem", "Library/GetArchivedMediaItem"]
+    assert api.paths() == expected, api.paths()
+
+
+ARCHIVED_CALLS = [
+    (lambda: server.ss_get_transcript(GUID), "GetTranscript"),
+    (lambda: server.ss_get_smart_chapters(GUID), "GetSmartChapters"),
+    (lambda: server.ss_call_read("Library", "GetTranscript", {"itemId": GUID}), "GetTranscript"),
+    (lambda: server.ss_call_read("Library", "GetSmartChapters", {"itemId": GUID}), "GetSmartChapters"),
+]
+ARCHIVED_IDS = ["transcript", "chapters", "call_read_transcript", "call_read_chapters"]
+
+
+@pytest.mark.parametrize("call,guarded", ARCHIVED_CALLS, ids=ARCHIVED_IDS)
+def test_permission_guard_allows_archived_items(rt, api, call, guarded):
+    api.routes[("Library", "GetMediaItem")] = {"GetMediaItemResult": None}
+    api.routes[("Library", "GetArchivedMediaItem")] = {"GetArchivedMediaItemResult": {"Id": GUID, "Title": "Archived"}}
+    api.routes[("Library", "GetTranscript")] = {"GetTranscriptResult": [{"Text": "archived words", "Start": 0}]}
+    out = run(call())
+    assert "error" not in out and out.get("kind") != "not_found_or_no_access", out
+    assert api.paths() == ["Library/GetMediaItem", "Library/GetArchivedMediaItem", f"Library/{guarded}"]
+    assert api.bodies()[1] == {"itemId": GUID}  # the catalog's exact parameter name
+
+
+@pytest.mark.parametrize("call,guarded", ARCHIVED_CALLS, ids=ARCHIVED_IDS)
+@pytest.mark.parametrize("archived_route", [
+    httpx.Response(200, content=b"", headers={"CustomError": _b64("Access denied")}),
+    httpx.Response(500, text="boom"),
+    {"GetArchivedMediaItemResult": None},
+    {"GetArchivedMediaItemResult": {}},
+], ids=["fault", "http500", "null", "empty"])
+def test_permission_guard_refuses_when_archived_lookup_fails(rt, api, call, guarded, archived_route):
+    api.routes[("Library", "GetMediaItem")] = {"GetMediaItemResult": None}
+    api.routes[("Library", "GetArchivedMediaItem")] = archived_route
+    out = run(call())
+    assert out["kind"] == "not_found_or_no_access", out
+    assert api.paths() == ["Library/GetMediaItem", "Library/GetArchivedMediaItem"]  # guarded method never called
+
+
+def test_permission_guard_skips_archive_lookup_for_live_items(rt, api):
+    run(server.ss_get_transcript(GUID))
+    assert "Library/GetArchivedMediaItem" not in api.paths()
 
 
 def test_permission_guard_allows_visible_items(rt, api):
@@ -480,27 +524,99 @@ def test_stage_clip_commit_sends_stub_and_ticks(rt, api):
     assert body["clipProperties"]["StartPosition"] == 620_000_000 and body["clipProperties"]["DestinationFolderId"] == GUID
 
 
-def test_stage_clip_social_requires_orientation(rt, api):
+def _staged_cp(rt, out):
+    return json.loads(rt.stager._staged[out["token"]].payload_json)["clipProperties"]
+
+
+def test_stage_clip_social_defaults_to_vertical(rt, api):
     out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "Vertical cut", kind="social"))
-    assert out["kind"] == "invalid_argument" and "orientation" in out["error"]
-    assert "spec says 0 = vertical, a live test says 1 = vertical" in out["error"]
-    assert api.requests == []
-    bad = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", orientation=7))
-    assert bad["kind"] == "invalid_argument"
+    assert out["status"] == "staged", out
+    cp = _staged_cp(rt, out)
+    assert cp["Orientation"] == 0 and cp["Layout"] == 0 and cp["Subtitles"] is True
+    assert "Orientation: 0 (Vertical)" in out["preview"]
+    assert "unverified" not in out["preview"].lower() and "unresolved" not in out["preview"].lower()
 
 
-def test_stage_clip_social_payload_and_warning(rt, api):
-    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "Vertical cut", kind="Social", orientation=1, layout="split"))
+@pytest.mark.parametrize("orientation,expected", [
+    ("vertical", 0), ("Horizontal", 1), ("SQUARE", 2), (" square ", 2), (0, 0), (1, 1), (2, 2), ("1", 1),
+])
+def test_stage_clip_social_orientation_names_and_integers(rt, api, orientation, expected):
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", orientation=orientation))
+    assert out["status"] == "staged", out
+    assert _staged_cp(rt, out)["Orientation"] == expected
+    name = {0: "Vertical", 1: "Horizontal", 2: "Square"}[expected]
+    assert f"Orientation: {expected} ({name})" in out["preview"]
+
+
+@pytest.mark.parametrize("bad", [3, -1, 7, "portrait", "landscape", "", "vert", True, False, 1.0, None, [0]])
+def test_stage_clip_social_rejects_bad_orientation_locally(rt, api, bad):
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", orientation=bad))
+    assert out["kind"] == "invalid_argument" and "orientation" in out["error"], out
+    assert api.requests == [] and rt.stager.pending()["count"] == 0
+
+
+def test_stage_clip_orientation_ignored_for_standard_clips(rt, api):
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", orientation="square"))
+    assert out["status"] == "staged", out
+    assert "Orientation" not in _staged_cp(rt, out) and "Orientation" not in out["preview"]
+
+
+def test_stage_clip_social_payload(rt, api):
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "Horizontal cut", kind="Social", orientation="horizontal", layout="split"))
     assert out["status"] == "staged", out
     assert out["method"] == "TaskManager/AiClipDesigner"
-    cp = json.loads(rt.stager._staged[out["token"]].payload_json)["clipProperties"]
+    cp = _staged_cp(rt, out)
     assert cp["Subtitles"] is True and cp["Orientation"] == 1 and cp["Layout"] == 3
     assert "subtitles" not in cp
-    assert "Orientation value unverified: spec says 0 = vertical, a live test says 1 = vertical" in out["preview"]
     assert "(web app: Create for Social)" in out["preview"]
     no_subs = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", orientation=0, subtitles=False, layout=2))
-    cp2 = json.loads(rt.stager._staged[no_subs["token"]].payload_json)["clipProperties"]
+    cp2 = _staged_cp(rt, no_subs)
     assert cp2["Subtitles"] is False and cp2["Layout"] == 2 and cp2["Orientation"] == 0
+
+
+def test_orientation_language_is_settled():
+    assert not hasattr(server, "ORIENTATION_WARNING")
+    doc = server.ss_stage_clip.__doc__ or ""
+    assert "unresolved" not in doc.lower() and "unverified" not in doc.lower()
+    assert '"vertical" (default' in doc
+
+
+# ------------------------------------ nested ClipProperties checks at stage time
+@pytest.mark.parametrize("over,needle", [
+    ({"orientation": 1}, "did you mean Orientation"),
+    ({"clipTitle": "x"}, "did you mean ClipTitle"),
+    ({"Orientaton": 1}, "unknown field(s) Orientaton"),
+    ({"ClipTitel": "x"}, "unknown field(s) ClipTitel"),
+])
+def test_stage_write_validates_clip_properties_fields(rt, api, over, needle):
+    cp = {
+        "ClipPropertiesType": 1, "SourcePathId": FOLDER_PATH_ID, "SourceFile": "news.mpg", "ItemId": ITEM_ID,
+        "StartPosition": 620_000_000, "EndPosition": 755_000_000, "ClipTitle": "Clip", "DestinationFolderId": FOLDER_ID,
+    }
+    cp.update(over)
+    out = server.ss_stage_write("TaskManager", "AiClipDesigner", {"clipProperties": cp})
+    assert out["status"] == "refused" and needle in out["error"], out
+    assert rt.stager.pending()["count"] == 0 and api.requests == []
+
+
+def test_stage_write_refuses_orientation_outside_clip_properties(rt, api):
+    cp = {
+        "ClipPropertiesType": 1, "SourcePathId": FOLDER_PATH_ID, "SourceFile": "news.mpg",
+        "StartPosition": 620_000_000, "EndPosition": 755_000_000,
+    }
+    out = server.ss_stage_write("TaskManager", "AiClipDesigner", {"clipProperties": cp, "Orientation": 1})
+    assert out["status"] == "refused" and "Orientation" in out["error"], out
+    assert rt.stager.pending()["count"] == 0
+
+
+@pytest.mark.parametrize("bad_field", ["orientation", "Orientaton"])
+def test_stage_clip_runs_the_nested_field_check(rt, api, monkeypatch, bad_field):
+    # ss_stage_clip builds clipProperties itself; a wrong-case or misspelled key it produced would
+    # still be refused by the stager's nested check, because both tools stage through it.
+    monkeypatch.setattr(server, "_SOURCE_FIELDS", server._SOURCE_FIELDS + (("Id", bad_field),))
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social"))
+    assert out["status"] == "refused" and bad_field in out["error"], out
+    assert rt.stager.pending()["count"] == 0
 
 
 @pytest.mark.parametrize("start,end,needle", [

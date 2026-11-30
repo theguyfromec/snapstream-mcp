@@ -8,7 +8,9 @@ Safety model
   callable.
 * Credentials, tokens and credential-looking response fields are redacted from all output.
 * Library/GetTranscript and GetSmartChapters skip folder permissions server-side, so every call
-  to them is preceded by a permission-filtered Library/GetMediaItem for the same id.
+  to them is preceded by a permission-filtered Library/GetMediaItem for the same id, falling back
+  to Library/GetArchivedMediaItem when that returns nothing (GetTranscript also serves archived
+  items).
 """
 
 from __future__ import annotations
@@ -205,7 +207,9 @@ def _guard(info: Optional[MethodInfo], service: str, method: str) -> Optional[Di
 
 
 # Methods that skip folder permissions server-side (guarded by ValidTicket alone). Until the server
-# fix ships, a permission-filtered Library/GetMediaItem for the same id must succeed first.
+# fix ships, a permission-filtered Library/GetMediaItem for the same id must return the item first.
+# GetTranscript falls back to archived items, so when GetMediaItem returns nothing the guard tries
+# the permission-filtered Library/GetArchivedMediaItem before refusing. A fault from either refuses.
 PERMISSION_GUARDED = {("Library", "GetTranscript"): "itemId", ("Library", "GetSmartChapters"): "itemId"}
 # Method-specific tick fields (100 ns) beyond the catalog's tick_fields list.
 METHOD_TICK_KEYS = {"GetSmartChapters": frozenset(("Start", "End"))}
@@ -219,7 +223,8 @@ def _tick_keys(method: str) -> frozenset:
 def _no_access(item_id: Any, why: str) -> Dict[str, Any]:
     return _err(
         f"Media item {item_id} was not found or this API user cannot see it ({why}). "
-        "Transcripts and smart chapters are only returned for items Library/GetMediaItem returns.",
+        "Transcripts and smart chapters are only returned for items Library/GetMediaItem or "
+        "Library/GetArchivedMediaItem returns.",
         kind="not_found_or_no_access",
     )
 
@@ -231,14 +236,15 @@ async def _permission_guard(client: SnapStreamClient, info: MethodInfo, body: Di
     item_id = body.get(field)
     if not item_id:
         return _err(f"{info.key} needs {field}.", kind="invalid_params")
-    try:
-        raw = await client.call("Library", "GetMediaItem", {"itemId": item_id})
-    except SnapStreamError as exc:
-        return _no_access(item_id, f"GetMediaItem failed: {exc.kind}")
-    item = unwrap_result(raw, "GetMediaItem")
-    if not isinstance(item, dict) or not item:
-        return _no_access(item_id, "GetMediaItem returned nothing")
-    return None
+    for lookup in ("GetMediaItem", "GetArchivedMediaItem"):
+        try:
+            raw = await client.call("Library", lookup, {"itemId": item_id})
+        except SnapStreamError as exc:
+            return _no_access(item_id, f"{lookup} failed: {exc.kind}")
+        item = unwrap_result(raw, lookup)
+        if isinstance(item, dict) and item:
+            return None
+    return _no_access(item_id, "GetMediaItem and GetArchivedMediaItem returned nothing")
 
 
 async def _fetch(service: str, method: str, params: Optional[Dict[str, Any]]) -> Tuple[Optional[MethodInfo], Dict[str, Any], Any, Optional[Dict[str, Any]]]:
@@ -661,7 +667,6 @@ def ss_pending_writes() -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------- curated: clips
-ORIENTATION_WARNING = "Orientation value unverified: spec says 0 = vertical, a live test says 1 = vertical."
 CLIP_KINDS = {"clip": "ClipFile", "social": "AiClipDesigner"}
 # Fields copied from the source media item into ClipProperties (source name -> ClipProperties name).
 _SOURCE_FIELDS = (
@@ -677,21 +682,38 @@ _SOURCE_FIELDS = (
 _EMPTY_GUID = "00000000-0000-0000-0000-000000000000"
 
 
-def _layout_value(layout: Any) -> int:
-    values = runtime().catalog.enum_values("AiClipLayout") or {"Auto": 0, "Fill": 1, "Fit": 2, "Split": 3}
-    if isinstance(layout, bool):
-        raise ValueError("layout must be a name or an integer")
-    if isinstance(layout, int):
-        if layout not in values.values():
-            raise ValueError(f"layout {layout} is not one of {values}")
-        return layout
-    key = str(layout).strip().lower()
+# AiClipOrientation and AiClipLayout as in the SnapStream source. The AI clip task turns the number
+# into the enum's description string; a dropped Orientation field (wrong case, or outside
+# clipProperties) falls back to 0 (Vertical).
+ORIENTATION_VALUES = {"Vertical": 0, "Horizontal": 1, "Square": 2}
+LAYOUT_VALUES = {"Auto": 0, "Fill": 1, "Fit": 2, "Split": 3}
+
+
+def _enum_value(label: str, value: Any, values: Dict[str, int]) -> int:
+    """A name (case-insensitive) or one of the integers of a small enum; anything else is refused."""
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a name or an integer")
+    if isinstance(value, int):
+        if value not in values.values():
+            raise ValueError(f"{label} {value} is not one of {values}")
+        return value
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a name or an integer")
+    key = value.strip().lower()
     for name, v in values.items():
         if name.lower() == key:
             return v
     if key.isdigit() and int(key) in values.values():
         return int(key)
-    raise ValueError(f"unknown layout {layout!r}; use one of {sorted(n.lower() for n in values)} or its integer")
+    raise ValueError(f"unknown {label} {value!r}; use one of {[n.lower() for n in values]} or its integer")
+
+
+def _layout_value(layout: Any) -> int:
+    return _enum_value("layout", layout, runtime().catalog.enum_values("AiClipLayout") or LAYOUT_VALUES)
+
+
+def _orientation_value(orientation: Any) -> int:
+    return _enum_value("orientation", orientation, runtime().catalog.enum_values("AiClipOrientation") or ORIENTATION_VALUES)
 
 
 def _usable(value: Any) -> bool:
@@ -708,7 +730,7 @@ async def ss_stage_clip(
     reason: str = "",
     destinationFolderId: Optional[str] = None,
     subtitles: bool = True,
-    orientation: Optional[int] = None,
+    orientation: Union[str, int] = "vertical",
     layout: Union[str, int] = "auto",
 ) -> Dict[str, Any]:
     """Stage a clip from one recording (does NOT create it). Reads Library/GetMediaItem, builds the
@@ -726,8 +748,9 @@ async def ss_stage_clip(
     reason: one line on why, recorded in the audit log.
     destinationFolderId: Library folder GUID for the finished clip (default: the source item's folder).
     subtitles: burn captions in (kind social only; sent as Subtitles).
-    orientation: REQUIRED integer for kind social. The value is unresolved: the spec says
-      0 = vertical, 1 = horizontal, 2 = square, but a live test rendered 1 as vertical. Ask the user.
+    orientation: kind social only: "vertical" (default, 9:16), "horizontal" or "square"
+      (case-insensitive), or the AiClipOrientation integer (0 = vertical, 1 = horizontal,
+      2 = square). Anything else is refused. Builds older than June 4 have no Orientation field.
     layout: kind social only: "auto" (default), "fill", "fit", "split", or the integer.
     The clip is created as the single API user mapped to this client ID and is private to that user."""
     rt = runtime()
@@ -741,16 +764,10 @@ async def ss_stage_clip(
     if not isinstance(title, str) or not title.strip():
         return _err("title must be a non-empty string.", kind="invalid_argument")
     layout_v: Optional[int] = None
+    orientation_v: Optional[int] = None
     if k == "social":
-        orient_values = rt.catalog.enum_values("AiClipOrientation") or {"Vertical": 0, "Horizontal": 1, "Square": 2}
-        if orientation is None or isinstance(orientation, bool) or not isinstance(orientation, int):
-            return _err(
-                "kind social needs an explicit integer orientation. " + ORIENTATION_WARNING + " Ask the user which to send.",
-                kind="invalid_argument",
-            )
-        if orientation not in orient_values.values():
-            return _err(f"orientation must be one of {sorted(orient_values.values())}.", kind="invalid_argument")
         try:
+            orientation_v = _orientation_value(orientation)
             layout_v = _layout_value(layout)
         except ValueError as exc:
             return _err(str(exc), kind="invalid_argument")
@@ -807,12 +824,11 @@ async def ss_stage_clip(
         "Created as:  the single API user mapped to this client ID; the clip is private to that user.",
     ]
     if k == "social":
-        orient_names = {v: n for n, v in (rt.catalog.enum_values("AiClipOrientation") or {}).items()}
-        layout_names = {v: n for n, v in (rt.catalog.enum_values("AiClipLayout") or {}).items()}
-        cp.update({"Subtitles": bool(subtitles), "Orientation": orientation, "Layout": layout_v})
+        orient_names = {v: n for n, v in (rt.catalog.enum_values("AiClipOrientation") or ORIENTATION_VALUES).items()}
+        layout_names = {v: n for n, v in (rt.catalog.enum_values("AiClipLayout") or LAYOUT_VALUES).items()}
+        cp.update({"Subtitles": bool(subtitles), "Orientation": orientation_v, "Layout": layout_v})
         lines += [
-            f"Orientation: {orientation} (spec name: {orient_names.get(orientation, '?')})",
-            ORIENTATION_WARNING,
+            f"Orientation: {orientation_v} ({orient_names.get(orientation_v, '?')})",
             f"Layout:      {layout_v} ({layout_names.get(layout_v, '?')})",
             f"Subtitles:   {bool(subtitles)}",
         ]

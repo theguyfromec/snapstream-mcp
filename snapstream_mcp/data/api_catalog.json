@@ -13746,7 +13746,7 @@
     },
     "Orientation": {
      "type": "AiClipOrientation",
-     "description": "Output orientation for Create for Social. UNRESOLVED: the spec says 0 = Vertical, 1 = Horizontal, 2 = Square; a live test rendered 1 as vertical 1080x1920. Confirm before relying on a value.",
+     "description": "Output orientation for Create for Social. 0 = Vertical, 1 = Horizontal, 2 = Square (confirmed against the source). A dropped field (wrong case, or outside clipProperties) falls back to 0. Builds older than June 4 have no Orientation field.",
      "status": "used (social)"
     },
     "OverlayImageData": {

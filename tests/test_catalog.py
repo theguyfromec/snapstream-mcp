@@ -232,7 +232,9 @@ def test_schemas_enums_flags_and_overrides(catalog):
     assert fields["StartPosition"]["type"] == "long" and fields["StartPosition"]["status"] == "required"
     assert fields["ItemId"]["type"] == "Guid"  # from tools/type_overrides.json, not in the spec
     assert fields["Subtitles"]["type"] == "bool" and "Capital S" in fields["Subtitles"]["description"]
-    assert "UNRESOLVED" in fields["Orientation"]["description"]
+    orient = fields["Orientation"]["description"]
+    assert "0 = Vertical, 1 = Horizontal, 2 = Square" in orient and "falls back to 0" in orient
+    assert "UNRESOLVED" not in orient and "live test" not in orient
     assert catalog.tick_fields == {
         "StartPosition", "EndPosition", "StartTicks", "EndTicks", "NewStartTicks", "NewEndTicks", "TimeoutTicks"}
 

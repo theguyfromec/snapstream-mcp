@@ -22,9 +22,11 @@ request was sent, HTTP 502/503/504, or an interruption (cancellation) while the 
 flight returns status "outcome_unknown" with a verify_hint naming the read that confirms the
 result; writes are never retried automatically. A fault from the method itself or an HTTP 5xx is
 status "error" with a verify_hint, because part of the write may have run; only failures known to
-come before the method ran (gateway permission inspector, HTTP 4xx, connect failures) say "Not
-committed". A RecordAiring "already scheduled" fault is status "already_done". A write whose
-catalog return type is Guid must answer with a non-empty GUID, or it is reported as an error.
+come before the method ran (a "without proper permissions passed to method: <name>" refusal that
+names the called method, or the gateway permission inspector, HTTP 4xx, connect failures) say "Not
+committed". A permission refusal naming some other method may come from a nested call after part of
+the write ran, so it is reported like any other method fault. A write whose catalog
+return type is Guid must answer with a non-empty GUID, or it is reported as an error.
 
 The frozen payload keeps the caller's key order with every "__type" moved to the front of its
 object (WCF needs the subtype hint first); the SHA-256 is over the key-sorted form.
@@ -37,7 +39,6 @@ import copy
 import datetime
 import hashlib
 import json
-import re
 import secrets
 import threading
 import time
@@ -68,8 +69,6 @@ TASK_LIST_METHODS = frozenset((
     "StreamToYouTubeLive", "TagFile", "TranscribeRecording", "TrimFile", "TweetClip", "TweetClipAsGIF",
     "TweetExistingGIF", "TweetScreenshot", "UpdateDesign", "UploadClip",
 ))
-RECORDING_METHODS = frozenset(("RecordAiring", "RecordShow"))
-ALREADY_SCHEDULED_RE = re.compile(r"already\s+(?:been\s+)?scheduled", re.I)
 
 
 def verify_hint(method: str) -> str:
@@ -79,7 +78,7 @@ def verify_hint(method: str) -> str:
             "Check with TaskManager/GetTaskLists (ss_call_read) or ss_get_job for a task list created by "
             "this write before staging it again."
         )
-    if method in RECORDING_METHODS:
+    if method == "RecordAiring":
         return (
             "Check with Scheduler/GetRecordingJobs or Scheduler/GetCurrentAndUpcomingRecordings "
             "(ss_list_scheduled_recordings) for the recording before staging it again."
@@ -90,9 +89,9 @@ def verify_hint(method: str) -> str:
 
 
 def is_definite_failure(exc: SnapStreamError) -> bool:
-    """True when the write certainly did not run: the gateway's permission inspector rejected it,
-    the gateway or WCF refused it with HTTP 4xx, or it never left this machine. A fault from the
-    method itself, or an HTTP 5xx, may come after part of the write ran."""
+    """True when the write certainly did not run: a permission check refused it before the method
+    body ran (before_execution), the gateway or WCF refused it with HTTP 4xx, or it never left this
+    machine. A fault from the method itself, or an HTTP 5xx, may come after part of the write ran."""
     if exc.before_execution:
         return True
     if exc.kind == "api_fault":
@@ -388,17 +387,6 @@ class WriteStager:
                     **exc.to_dict(),
                     "verify_hint": hint,
                     "note": f"The request may or may not have run; it was NOT retried. The token is spent. {hint}",
-                }
-            if exc.kind == "api_fault" and sw.method in RECORDING_METHODS and ALREADY_SCHEDULED_RE.search(exc.message):
-                self.audit_write(
-                    "commit_already_done", sw, error=exc.message, kind=exc.kind, http_status=exc.status, request_id=exc.request_id
-                )
-                return {
-                    "status": "already_done",
-                    "method": sw.key,
-                    **exc.to_dict(),
-                    "verify_hint": hint,
-                    "note": f"The server says this recording is already scheduled, so nothing new was added. {hint}",
                 }
             self.audit_write(
                 "commit_error", sw, error=exc.message, kind=exc.kind, http_status=exc.status, request_id=exc.request_id
