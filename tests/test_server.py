@@ -663,3 +663,35 @@ def test_stage_clip_exact_one_second_is_accepted(rt, api, start, end):
 def test_stage_clip_just_under_one_second_is_refused(rt, api):
     out = run(server.ss_stage_clip(ITEM_ID, 0.4, 1.3999999, "x"))
     assert "at least 1 s" in out["error"] and api.requests == []
+
+
+# ------------------------------------------------- search result ids (ItemId vs Id)
+def test_search_recordings_docstring_points_to_item_id():
+    doc = server.ss_search_recordings.__doc__ or ""
+    assert "ItemId" in doc and "NOT Id" in doc
+    assert "use a result's Id" not in doc
+
+
+def test_search_in_recording_docstring_points_to_item_id():
+    assert "ItemId" in (server.ss_search_in_recording.__doc__ or "")
+
+
+def test_get_media_item_null_adds_search_id_hint(rt, api):
+    api.routes[("Library", "GetMediaItem")] = {"GetMediaItemResult": None}
+    out = run(server.ss_get_media_item(GUID))
+    assert out.get("result") is None
+    assert "ItemId" in out.get("hint", "")
+
+
+def test_get_media_item_found_has_no_hint(rt, api):
+    api.routes[("Library", "GetMediaItem")] = {"GetMediaItemResult": {"Id": GUID, "Title": "x"}}
+    out = run(server.ss_get_media_item(GUID))
+    assert "hint" not in out and "error" not in out
+
+
+def test_transcript_refusal_mentions_item_id(rt, api):
+    api.routes[("Library", "GetMediaItem")] = {"GetMediaItemResult": None}
+    api.routes[("Library", "GetArchivedMediaItem")] = {"GetArchivedMediaItemResult": None}
+    out = run(server.ss_get_transcript(GUID))
+    assert out["kind"] == "not_found_or_no_access"
+    assert "ItemId" in out["error"]
