@@ -1,5 +1,5 @@
 {
- "_comment": "Authoritative per-method access for the SnapStream tenant API (read, write, blocked). tools/build_catalog.py applies this file; any method absent from it is built as write (fail closed). Optional per-row keys: read_only_comment (required when a read method is flagged not read-only by the OpenAPI spec), auth_ticket ('empty_object' or 'omit', overrides the value derived from the spec), ui_name (the web app name), not_in_spec (summary, params, returns, perms and features for a method the OpenAPI spec leaves out; such a method must be blocked).",
+ "_comment": "Authoritative per-method access for the SnapStream tenant API (read, write, blocked). tools/build_catalog.py applies this file; any method absent from it is built as write (fail closed). Optional per-row keys: read_only_comment (required when a read method is flagged not read-only by the OpenAPI spec), auth_ticket ('empty_object' or 'omit', overrides the value derived from the spec), ui_name (the web app name), not_in_spec (summary, params, returns, perms and features for a method the OpenAPI spec leaves out; such a method must be blocked). Write guard keys (write methods only, except caveat): cost (text; paid rendering, staging needs acknowledge_cost=true), publish (text; posts, sends or streams outside SnapStream, staging needs acknowledge_public=true), no_permission_check (true when the server checks no permission), caveat (text shown in the stage preview). empty_guid_ok lists Guid parameters for which the empty GUID is meaningful (the build adds those the spec describes as Guid.Empty or NULL).",
  "methods": [
   {
    "service": "AuthenticationManager",
@@ -574,7 +574,8 @@
    "service": "NotifierManager",
    "method": "AddAlert",
    "access": "write",
-   "reason": "Creates a saved-search alert and can send a test email."
+   "reason": "Creates a saved-search alert and can send a test email.",
+   "caveat": "sendTestEmail=true sends a real email at once, so it is forced to false unless acknowledge_public=true."
   },
   {
    "service": "NotifierManager",
@@ -604,7 +605,8 @@
    "service": "NotifierManager",
    "method": "EditAlert",
    "access": "write",
-   "reason": "Saves changes to a saved-search alert and can send a test email."
+   "reason": "Saves changes to a saved-search alert and can send a test email.",
+   "caveat": "sendTestEmail=true sends a real email at once, so it is forced to false unless acknowledge_public=true."
   },
   {
    "service": "NotifierManager",
@@ -670,13 +672,15 @@
    "service": "NotifierManager",
    "method": "SendSupportTicket",
    "access": "write",
-   "reason": "Submits a support ticket to SnapStream with optional file and URL attachments; external send."
+   "reason": "Submits a support ticket to SnapStream with optional file and URL attachments; external send.",
+   "publish": "Submits a support ticket to SnapStream support, with the name, email and phone number given."
   },
   {
    "service": "NotifierManager",
    "method": "SendTestAlert",
    "access": "write",
-   "reason": "Sends a test alert email."
+   "reason": "Sends a test alert email.",
+   "publish": "Sends a real test alert email to the alert's recipients."
   },
   {
    "service": "Search",
@@ -1102,7 +1106,10 @@
    "service": "Library",
    "method": "GetMediaItemOrClosestForTime",
    "access": "read",
-   "reason": "Finds the Media Item covering or nearest a time on a channel; pure read."
+   "reason": "Finds the Media Item covering or nearest a time on a channel; pure read.",
+   "empty_guid_ok": [
+    "channelId"
+   ]
   },
   {
    "service": "Library",
@@ -1336,7 +1343,8 @@
    "service": "Library",
    "method": "SaveMediaItem",
    "access": "write",
-   "reason": "Modifies Media Item metadata."
+   "reason": "Modifies Media Item metadata.",
+   "caveat": "Overwrites the whole media item with what is sent: read it with ss_get_media_item, change only the fields meant to change, and send every other field back unchanged."
   },
   {
    "service": "Library",
@@ -1366,7 +1374,8 @@
    "service": "Library",
    "method": "UpdateBookmarkPrivacyState",
    "access": "write",
-   "reason": "Changes Bookmark sharing state."
+   "reason": "Changes Bookmark sharing state.",
+   "caveat": "Known to fail through the API gateway; change the share state in the web app instead."
   },
   {
    "service": "Library",
@@ -2164,13 +2173,15 @@
    "service": "Scheduler",
    "method": "RecordBlockBased247",
    "access": "write",
-   "reason": "Schedules 24/7 block-based recording of a channel."
+   "reason": "Schedules 24/7 block-based recording of a channel.",
+   "caveat": "Records the channel around the clock and keeps a tuner busy until the job is deleted."
   },
   {
    "service": "Scheduler",
    "method": "RecordGuideData247",
    "access": "write",
-   "reason": "Schedules 24/7 guide-based recording of a channel."
+   "reason": "Schedules 24/7 guide-based recording of a channel.",
+   "caveat": "Records the channel around the clock and keeps a tuner busy until the job is deleted."
   },
   {
    "service": "Scheduler",
@@ -2236,7 +2247,8 @@
    "service": "Scheduler",
    "method": "ResetTuner",
    "access": "write",
-   "reason": "Resets a tuner, interrupting anything on it."
+   "reason": "Resets a tuner, interrupting anything on it.",
+   "caveat": "A wrong tunerId does nothing and still reports success; confirm the id before staging."
   },
   {
    "service": "Scheduler",
@@ -2326,26 +2338,32 @@
    "service": "TaskManager",
    "method": "AddTaskRule",
    "access": "write",
-   "reason": "Creates a task rule (automation)."
+   "reason": "Creates a task rule (automation).",
+   "caveat": "The rule's Enabled defaults to false (set it to run the rule), Trigger is required, and the rule runs as the system account, not the API user."
   },
   {
    "service": "TaskManager",
    "method": "AiClipDesigner",
    "access": "write",
    "reason": "Creates a task list that renders an AI-designed social clip.",
-   "ui_name": "Create for Social"
+   "ui_name": "Create for Social",
+   "cost": "Starts paid AI rendering (Create for Social: AI layout, titles and subtitles); every commit is a new billed render.",
+   "no_permission_check": true
   },
   {
    "service": "TaskManager",
    "method": "BatchRunTaskRule",
    "access": "write",
-   "reason": "Runs a task rule's actions on multiple media items."
+   "reason": "Runs a task rule's actions on multiple media items.",
+   "publish": "Runs the rule's actions on every item given; depending on those actions it may post, send, upload or stream outside SnapStream. Read the rule (TaskManager/GetTaskRule) first.",
+   "cost": "Depending on the rule's actions it may start paid AI rendering or transcription for every item given."
   },
   {
    "service": "TaskManager",
    "method": "BatchShareClip",
    "access": "write",
-   "reason": "Shares a batch of clips via SnapStream cloud; external send."
+   "reason": "Shares a batch of clips via SnapStream cloud; external send.",
+   "publish": "Shares the clips through the SnapStream cloud: links go to the recipients and open outside SnapStream."
   },
   {
    "service": "TaskManager",
@@ -2357,43 +2375,50 @@
    "service": "TaskManager",
    "method": "BatchUploadClipsToYouTube",
    "access": "write",
-   "reason": "Uploads a batch of clips to YouTube."
+   "reason": "Uploads a batch of clips to YouTube.",
+   "publish": "Uploads to a YouTube channel; who can see it depends on Privacy."
   },
   {
    "service": "TaskManager",
    "method": "ClipAndBlueskyPost",
    "access": "write",
-   "reason": "Clips and posts to Bluesky; external publish."
+   "reason": "Clips and posts to Bluesky; external publish.",
+   "publish": "Posts to a Bluesky account, visible to the public. Bluesky ignores Queue and posts at once."
   },
   {
    "service": "TaskManager",
    "method": "ClipAndFacebookPost",
    "access": "write",
-   "reason": "Clips and posts to Facebook; external publish."
+   "reason": "Clips and posts to Facebook; external publish.",
+   "publish": "Posts to a Facebook page, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
    "method": "ClipAndSlack",
    "access": "write",
-   "reason": "Clips and posts video to Slack; external message."
+   "reason": "Clips and posts video to Slack; external message.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
    "method": "ClipAndSlackGIF",
    "access": "write",
-   "reason": "Clips and posts a GIF to Slack; external message."
+   "reason": "Clips and posts a GIF to Slack; external message.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
    "method": "ClipAndTweet",
    "access": "write",
-   "reason": "Clips and posts to Twitter/X; external publish."
+   "reason": "Clips and posts to Twitter/X; external publish.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
    "method": "ClipAndUpload",
    "access": "write",
-   "reason": "Clips and uploads to YouTube; external publish."
+   "reason": "Clips and uploads to YouTube; external publish.",
+   "publish": "Uploads to a YouTube channel; who can see it depends on Privacy."
   },
   {
    "service": "TaskManager",
@@ -2466,7 +2491,9 @@
    "method": "DesignExistingClip",
    "access": "write",
    "reason": "Creates a new Create for Social clip from a library clip.",
-   "ui_name": "Create for Social"
+   "ui_name": "Create for Social",
+   "cost": "Starts paid AI rendering of a new Create for Social clip from an existing clip; every commit is a new billed render.",
+   "no_permission_check": true
   },
   {
    "service": "TaskManager",
@@ -2478,13 +2505,15 @@
    "service": "TaskManager",
    "method": "EmailClip",
    "access": "write",
-   "reason": "Emails a clip, transcoding if needed; external message."
+   "reason": "Emails a clip, transcoding if needed; external message.",
+   "publish": "Emails the clip to the addresses in To."
   },
   {
    "service": "TaskManager",
    "method": "ExportFile",
    "access": "write",
-   "reason": "Exports a file to an export destination."
+   "reason": "Exports a file to an export destination.",
+   "publish": "Sends the file outside SnapStream, to the export destination named in the request."
   },
   {
    "service": "TaskManager",
@@ -2502,13 +2531,15 @@
    "service": "TaskManager",
    "method": "FederatedPlaylistUpload",
    "access": "write",
-   "reason": "Triggers a federated playlist transfer."
+   "reason": "Triggers a federated playlist transfer.",
+   "publish": "Sends the playlist's files outside SnapStream, to a remote federation target."
   },
   {
    "service": "TaskManager",
    "method": "FederatedUpload",
    "access": "write",
-   "reason": "Triggers an upload to S3 for federated download."
+   "reason": "Triggers an upload to S3 for federated download.",
+   "publish": "Uploads the file outside SnapStream, to S3 storage for federated download by other instances."
   },
   {
    "service": "TaskManager",
@@ -2814,19 +2845,22 @@
    "service": "TaskManager",
    "method": "PostClipToFacebook",
    "access": "write",
-   "reason": "Posts a clip to a Facebook Page."
+   "reason": "Posts a clip to a Facebook Page.",
+   "publish": "Posts to a Facebook page, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
    "method": "PostExistingClipToBluesky",
    "access": "write",
-   "reason": "Posts an existing clip to Bluesky; external publish."
+   "reason": "Posts an existing clip to Bluesky; external publish.",
+   "publish": "Posts to a Bluesky account, visible to the public. Bluesky ignores Queue and posts at once."
   },
   {
    "service": "TaskManager",
    "method": "PostExistingMoment",
    "access": "write",
-   "reason": "Posts an existing moment to social platforms."
+   "reason": "Posts an existing moment to social platforms.",
+   "publish": "Posts an existing moment to the social account chosen by To and ToAccountId (X, Facebook, Slack, YouTube or Bluesky)."
   },
   {
    "service": "TaskManager",
@@ -2838,13 +2872,16 @@
    "service": "TaskManager",
    "method": "ResetTaskList",
    "access": "write",
-   "reason": "Resets a task list so it reruns from the start."
+   "reason": "Resets a task list so it reruns from the start.",
+   "publish": "Reruns every task in the list from the start; a list that posted, sent, uploaded or streamed outside SnapStream does so again. Read it with ss_get_job first."
   },
   {
    "service": "TaskManager",
    "method": "RunTaskRule",
    "access": "write",
-   "reason": "Runs a task rule's actions on a media item."
+   "reason": "Runs a task rule's actions on a media item.",
+   "publish": "Runs the rule's actions on the item; depending on those actions it may post, send, upload or stream outside SnapStream. Read the rule (TaskManager/GetTaskRule) first.",
+   "cost": "Depending on the rule's actions it may start paid AI rendering or transcription."
   },
   {
    "service": "TaskManager",
@@ -2868,7 +2905,8 @@
    "service": "TaskManager",
    "method": "ShareClip",
    "access": "write",
-   "reason": "Shares a clip via SnapStream cloud; external send."
+   "reason": "Shares a clip via SnapStream cloud; external send.",
+   "publish": "Shares the clip through the SnapStream cloud: a link goes to the recipients and opens outside SnapStream."
   },
   {
    "service": "TaskManager",
@@ -2880,43 +2918,50 @@
    "service": "TaskManager",
    "method": "SlackClip",
    "access": "write",
-   "reason": "Posts a clip to Slack."
+   "reason": "Posts a clip to Slack.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
    "method": "SlackClipAsGIF",
    "access": "write",
-   "reason": "Posts a clip as GIF to Slack."
+   "reason": "Posts a clip as GIF to Slack.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
    "method": "SlackExistingGIF",
    "access": "write",
-   "reason": "Posts an existing GIF to Slack."
+   "reason": "Posts an existing GIF to Slack.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
    "method": "SlackImage",
    "access": "write",
-   "reason": "Posts an image to Slack."
+   "reason": "Posts an image to Slack.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
    "method": "StopTask",
    "access": "write",
-   "reason": "Stops a running task."
+   "reason": "Stops a running task.",
+   "caveat": "Stopping a task re-queues it, so it runs again. To cancel a job, stage TaskManager/DeleteTaskList for its task list instead."
   },
   {
    "service": "TaskManager",
    "method": "StreamToFacebookLive",
    "access": "write",
-   "reason": "Starts a Facebook Live stream; external publish."
+   "reason": "Starts a Facebook Live stream; external publish.",
+   "publish": "Starts a public live stream to Facebook Live."
   },
   {
    "service": "TaskManager",
    "method": "StreamToYouTubeLive",
    "access": "write",
-   "reason": "Starts a live stream to YouTube; external publish."
+   "reason": "Starts a live stream to YouTube; external publish.",
+   "publish": "Starts a live stream to YouTube Live."
   },
   {
    "service": "TaskManager",
@@ -2942,7 +2987,9 @@
    "service": "TaskManager",
    "method": "TranscribeRecording",
    "access": "write",
-   "reason": "Starts transcription and writes an .srt file."
+   "reason": "Starts transcription and writes an .srt file.",
+   "cost": "Starts paid AI transcription of the whole media item.",
+   "caveat": "A returned empty GUID means the item was not found and nothing was queued. Confirm the item with ss_get_media_item first."
   },
   {
    "service": "TaskManager",
@@ -2954,38 +3001,45 @@
    "service": "TaskManager",
    "method": "TweetClip",
    "access": "write",
-   "reason": "Posts a clip to Twitter/X."
+   "reason": "Posts a clip to Twitter/X.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
    "method": "TweetClipAsGIF",
    "access": "write",
-   "reason": "Posts a clip as GIF to Twitter/X."
+   "reason": "Posts a clip as GIF to Twitter/X.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
    "method": "TweetExistingGIF",
    "access": "write",
-   "reason": "Posts an existing GIF to Twitter/X."
+   "reason": "Posts an existing GIF to Twitter/X.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
    "method": "TweetScreenshot",
    "access": "write",
-   "reason": "Posts a screenshot to Twitter/X."
+   "reason": "Posts a screenshot to Twitter/X.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
    "method": "UpdateDesign",
    "access": "write",
    "reason": "Re-renders an existing Create for Social clip.",
-   "ui_name": "Create for Social"
+   "ui_name": "Create for Social",
+   "cost": "Re-renders a Create for Social clip with paid AI rendering; every commit is a new billed render.",
+   "no_permission_check": true
   },
   {
    "service": "TaskManager",
    "method": "UploadClip",
    "access": "write",
-   "reason": "Uploads a clip to an external site."
+   "reason": "Uploads a clip to an external site.",
+   "publish": "Uploads to a YouTube channel; who can see it depends on Privacy."
   }
  ]
 }

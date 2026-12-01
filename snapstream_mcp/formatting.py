@@ -9,7 +9,9 @@
 * Keeps ISO 8601 durations and adds a sibling "<key>_seconds" number.
 * Tick-valued fields (100 ns units: StartPosition, EndPosition, *Ticks, and SmartChapter Start/End
   when the caller says so) keep their integer and gain a sibling "<key>_seconds" number.
-* Optionally drops null and empty fields, and caps the serialized size with a paging hint.
+* Turns Key/Value pair arrays ([{"Key": k, "Value": v}, ...]) into one object {k: v}.
+* Optionally drops null and empty fields, keeps only selected fields (dotted paths), drops default
+  values (0 and false), and caps the serialized size with a paging hint.
 * Converts agent-supplied ISO 8601 date-times to the "/Date(ms)/" form for requests.
 """
 
@@ -18,7 +20,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 DATE_RE = re.compile(r"^/Date\((-?\d+)([+-]\d{4})?\)/$")
 DURATION_RE = re.compile(
@@ -162,10 +164,17 @@ def unwrap_result(data: Any, method: Optional[str] = None) -> Any:
     return data
 
 
-def _norm_scalar(value: Any) -> Any:
+# Receives the '+hhmm' offset of a /Date value and the value's own instant (ms since the epoch).
+OffsetObserver = Optional[Callable[[str, int], None]]
+
+
+def _norm_scalar(value: Any, observer: OffsetObserver = None) -> Any:
     if isinstance(value, str):
         if value.startswith("/Date("):
-            if DATE_RE.match(value):
+            m = DATE_RE.match(value)
+            if m:
+                if observer is not None and m.group(2) and int(m.group(1)) > UNSET_DATE_MAX_MS:
+                    observer(m.group(2), int(m.group(1)))
                 return wcf_date_to_iso(value)
             return value
         if value == EMPTY_GUID:
@@ -173,18 +182,42 @@ def _norm_scalar(value: Any) -> Any:
     return value
 
 
-def normalize(data: Any, tick_keys: Optional[Iterable[str]] = None) -> Any:
+def _key_value_object(items: List[Any]) -> Optional[Dict[str, Any]]:
+    """[{"Key": "a", "Value": 1}, ...] -> {"a": 1, ...}, or None when the list is not a clean
+    Key/Value pair list (other fields, non-scalar or duplicate keys)."""
+    if not items:
+        return None
+    out: Dict[str, Any] = {}
+    for it in items:
+        if not isinstance(it, dict):
+            return None
+        names = {str(k).lower(): k for k in it if k != "__type"}
+        if set(names) != {"key", "value"}:
+            return None
+        key = it[names["key"]]
+        if isinstance(key, bool) or not isinstance(key, (str, int)):
+            return None
+        key = str(key)
+        if key in out:
+            return None
+        out[key] = it[names["value"]]
+    return out
+
+
+def normalize(data: Any, tick_keys: Optional[Iterable[str]] = None, observer: OffsetObserver = None) -> Any:
     """Recursively convert dates, unset GUIDs and durations (adds '<key>_seconds'). Integer values
-    of the tick_keys fields (default DEFAULT_TICK_KEYS) also gain '<key>_seconds'."""
+    of the tick_keys fields (default DEFAULT_TICK_KEYS) also gain '<key>_seconds'. Key/Value pair
+    lists become objects. observer, when given, receives the '+hhmm' offset of every /Date value
+    that carries one (the server's local zone)."""
     keys = DEFAULT_TICK_KEYS if tick_keys is None else frozenset(tick_keys)
-    return _normalize(data, keys)
+    return _normalize(data, keys, observer)
 
 
-def _normalize(data: Any, keys: frozenset) -> Any:
+def _normalize(data: Any, keys: frozenset, observer: OffsetObserver = None) -> Any:
     if isinstance(data, dict):
         out: Dict[str, Any] = {}
         for k, v in data.items():
-            nv = _normalize(v, keys)
+            nv = _normalize(v, keys, observer)
             out[k] = nv
             if f"{k}_seconds" in data:
                 continue
@@ -196,8 +229,11 @@ def _normalize(data: Any, keys: frozenset) -> Any:
                 out[f"{k}_seconds"] = ticks_to_seconds(v)
         return out
     if isinstance(data, list):
-        return [_normalize(v, keys) for v in data]
-    return _norm_scalar(data)
+        kv = _key_value_object(data)
+        if kv is not None:
+            return {k: _normalize(v, keys, observer) for k, v in kv.items()}
+        return [_normalize(v, keys, observer) for v in data]
+    return _norm_scalar(data, observer)
 
 
 def compact(data: Any) -> Any:
@@ -213,6 +249,92 @@ def compact(data: Any) -> Any:
     if isinstance(data, list):
         return [compact(v) for v in data]
     return data
+
+
+def drop_defaults(data: Any) -> Any:
+    """Drop object fields whose value is a default: false, 0, 0.0, or a zero ISO duration (with
+    its '<key>_seconds' sibling). List items are kept."""
+    if isinstance(data, dict):
+        out = {}
+        zero_durations = {
+            k for k, v in data.items() if isinstance(v, str) and v.startswith("P") and iso_duration_seconds(v) == 0
+        }
+        for k, v in data.items():
+            if v is False or (isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0):
+                continue
+            if k in zero_durations or (k.endswith("_seconds") and k[: -len("_seconds")] in zero_durations):
+                continue
+            out[k] = drop_defaults(v)
+        return out
+    if isinstance(data, list):
+        return [drop_defaults(v) for v in data]
+    return data
+
+
+def _field_tree(paths: Sequence[str]) -> Dict[str, Any]:
+    """['Id', 'Results.ItemId'] -> {'id': None, 'results': {'itemid': None}} (lower case)."""
+    tree: Dict[str, Any] = {}
+    for path in paths:
+        parts = [p.strip().lower() for p in str(path).split(".") if p.strip()]
+        if not parts:
+            continue
+        node = tree
+        for part in parts[:-1]:
+            if part in node and node[part] is None:
+                break  # the whole field is already kept
+            node = node.setdefault(part, {})
+        else:
+            node[parts[-1]] = None  # a whole field wins over a sub-path of it
+    return tree
+
+
+def select_fields(data: Any, paths: Sequence[str]) -> Tuple[Any, List[str]]:
+    """Keep only the given fields. Paths are case-insensitive and dotted for nested fields
+    ('Results.ItemId'); a path applies to every item of a list it passes through. A kept field
+    brings its '<field>_seconds' sibling along. Returns (data, paths that matched nothing)."""
+    clean = [str(p).strip() for p in paths if str(p).strip()]
+    tree = _field_tree(clean)
+    hit: set = set()
+
+    def proj(obj: Any, node: Dict[str, Any], prefix: Tuple[str, ...]) -> Any:
+        if isinstance(obj, list):
+            return [proj(x, node, prefix) for x in obj]
+        if not isinstance(obj, dict):
+            return obj
+        lower = {str(k).lower(): k for k in obj}
+        out: Dict[str, Any] = {}
+        for seg, sub in node.items():
+            k = lower.get(seg)
+            if k is None:
+                continue
+            path = prefix + (seg,)
+            if sub is None:
+                hit.add(path)
+                out[k] = obj[k]
+                sib = lower.get(f"{seg}_seconds")
+                if sib is not None:
+                    out[sib] = obj[sib]
+            else:
+                out[k] = proj(obj[k], sub, path)
+        return out
+
+    result = proj(data, tree, ())
+    def matched(p: str) -> bool:
+        parts = tuple(x.strip().lower() for x in p.split(".") if x.strip())
+        return any(parts[:i] in hit for i in range(1, len(parts) + 1))
+
+    unmatched = [p for p in clean if not matched(p)]
+    return result, unmatched
+
+
+def _sample_keys(data: Any, limit: int = 60) -> List[str]:
+    """Field names of the first object in data (or of data itself), for an unmatched-fields hint."""
+    obj = data
+    if isinstance(obj, list):
+        obj = next((x for x in obj if isinstance(x, dict)), None)
+    if not isinstance(obj, dict):
+        return []
+    return sorted(str(k) for k in obj)[:limit]
 
 
 def _size(obj: Any) -> int:
@@ -342,12 +464,28 @@ def format_response(
     index: Optional[int] = None,
     paged: bool = False,
     tick_keys: Optional[Iterable[str]] = None,
+    observer: OffsetObserver = None,
+    fields: Optional[Sequence[str]] = None,
+    omit_defaults: bool = False,
 ) -> Dict[str, Any]:
-    data = normalize(unwrap_result(raw, method), tick_keys)
+    data = normalize(unwrap_result(raw, method), tick_keys, observer)
     data = redact_fields(data, strict=bool(STRICT_REDACT_METHODS.search(method)))
     if drop_empty:
         data = compact(data)
-    return cap_output(data, max_chars, index=index, paged=paged)
+    unmatched: List[str] = []
+    sample: List[str] = []
+    if fields:
+        sample = _sample_keys(data)
+        data, unmatched = select_fields(data, fields)
+    if omit_defaults:
+        data = drop_defaults(data)
+        if drop_empty:
+            data = compact(data)
+    out = cap_output(data, max_chars, index=index, paged=paged)
+    if unmatched:
+        out["fields_unmatched"] = unmatched
+        out["fields_available"] = sample
+    return out
 
 
 def seconds_to_clock(sec: float, fraction: bool = False) -> str:

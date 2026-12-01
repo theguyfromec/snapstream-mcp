@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 from snapstream_mcp import server  # noqa: E402
 from snapstream_mcp.catalog import Catalog  # noqa: E402
 from snapstream_mcp.config import Config, Settings  # noqa: E402
+from snapstream_mcp.writepolicy import WritePolicy  # noqa: E402
 
 FAKE_CLIENT_ID = "fake-client-id-7f3a9c"
 FAKE_CLIENT_SECRET = "fake-client-secret-Q2w9xZ81"
@@ -122,9 +123,19 @@ class MockApi:
 @pytest.fixture(autouse=True)
 def _offline_guard(monkeypatch, tmp_path):
     """Never let a test read the real secrets.yaml (and so never reach the real API), and never let
-    one write the call counter or audit log into the repo."""
+    one write the call counter or audit log into the repo. The per-user folders (SnapStream MCP's
+    own and Claude Desktop's) point into tmp_path too, so no test can read or write the real
+    config.yaml or claude_desktop_config.json."""
     monkeypatch.setenv("SNAPSTREAM_MCP_SECRETS", str(tmp_path / "no-such-secrets.yaml"))
     monkeypatch.setenv("SNAPSTREAM_MCP_AUDIT_FILE", str(tmp_path / "guard.audit.jsonl"))
+    fake_profile = tmp_path / "profile"
+    monkeypatch.setenv("SNAPSTREAM_MCP_HOME", str(fake_profile / "snapstream-home"))
+    monkeypatch.setenv("APPDATA", str(fake_profile / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_profile / "AppData" / "Local"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(fake_profile / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(fake_profile / ".local" / "share"))
+    if sys.platform != "win32":  # macOS and Linux find both config folders through HOME
+        monkeypatch.setenv("HOME", str(fake_profile))
     repo_counter = Settings().call_counter_file
     existed = repo_counter.exists()
     server.set_runtime(None)
@@ -180,6 +191,20 @@ def rt(cfg, settings, api, catalog, clock):
     server.set_runtime(runtime)
     yield runtime
     server.set_runtime(None)
+
+
+def use_policy(runtime: "server.Runtime", profile: str, allowlist: str = "") -> WritePolicy:
+    """Switch a test runtime to another write profile (and re-sync the registered write tools)."""
+    runtime.policy = WritePolicy(runtime.catalog, profile, allowlist)
+    runtime.stager.policy = runtime.policy
+    server.sync_write_tools(runtime.policy)
+    return runtime.policy
+
+
+@pytest.fixture
+def admin_profile(rt) -> WritePolicy:
+    """The rt runtime with the admin write profile (every write method stageable)."""
+    return use_policy(rt, "admin")
 
 
 def no_secrets(text: str, extra: Tuple[str, ...] = ()) -> bool:

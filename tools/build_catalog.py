@@ -16,7 +16,13 @@ The OpenAPI JSON is the primary source. Each operation `POST /{Path}/json/{Op}` 
   needs "authTicket": {} on builds before the fix), else "omit"; access_overrides.json can override it;
 * the optional --html reference supplies service display names and descriptions, the shorter
   method summaries and the per-method notes;
-* every method gets an `access` value (read, write or blocked) from tools/access_overrides.json.
+* every method gets an `access` value (read, write or blocked) from tools/access_overrides.json,
+  plus the optional write guards from the same rows: `cost` (paid rendering; staging needs
+  acknowledge_cost), `publish` (posts or sends outside SnapStream; staging needs
+  acknowledge_public), `no_permission_check` (the server checks no permission) and `caveat` (a known
+  pitfall shown in the stage preview). `empty_guid_ok` lists Guid parameters for which the empty
+  GUID is meaningful; parameters the spec describes as accepting Guid.Empty or NULL are added
+  automatically.
   A method missing from that file is built as `write` (fail closed) and listed in the output. A
   read method that the spec flags as not read-only fails the build unless its override row has a
   `read_only_comment`. Override rows marked `not_in_spec` (FileAccess) are kept and must be blocked;
@@ -44,6 +50,12 @@ DEFAULT_OVERRIDES = HERE / "access_overrides.json"
 DEFAULT_TYPE_OVERRIDES = HERE / "type_overrides.json"
 VALID_ACCESS = ("read", "write", "blocked")
 VALID_AUTH_TICKET = ("omit", "empty_object")
+# Write guard keys of an override row (text, except no_permission_check, a boolean). Only write
+# methods may carry cost, publish or no_permission_check.
+GUARD_TEXT_KEYS = ("cost", "publish", "caveat")
+WRITE_ONLY_GUARDS = ("cost", "publish", "no_permission_check")
+# A Guid parameter whose spec description says the empty GUID or NULL means something.
+EMPTY_GUID_OK_RE = re.compile(r"(?i)Guid\.Empty|\bor NULL\b|\bwhen the other two are empty\b")
 BS = chr(92)
 EM_DASH = chr(0x2014)
 
@@ -174,6 +186,16 @@ def load_overrides(path: Path) -> Dict[tuple, Dict[str, Any]]:
             raise SystemExit(f"Invalid auth_ticket value for {key[0]}/{key[1]}: must be one of {VALID_AUTH_TICKET}")
         if r.get("not_in_spec") and r["access"] != "blocked":
             raise SystemExit(f"{key[0]}/{key[1]} is not in the OpenAPI spec, so it must be blocked.")
+        for g in GUARD_TEXT_KEYS:
+            if g in r and (not isinstance(r[g], str) or not r[g].strip()):
+                raise SystemExit(f"{key[0]}/{key[1]}: '{g}' must be a non-empty string.")
+        if "no_permission_check" in r and not isinstance(r["no_permission_check"], bool):
+            raise SystemExit(f"{key[0]}/{key[1]}: 'no_permission_check' must be true or false.")
+        if r["access"] != "write" and any(r.get(g) for g in WRITE_ONLY_GUARDS):
+            raise SystemExit(f"{key[0]}/{key[1]}: cost, publish and no_permission_check apply to write methods only.")
+        egk = r.get("empty_guid_ok", [])
+        if not isinstance(egk, list) or not all(isinstance(x, str) and x for x in egk):
+            raise SystemExit(f"{key[0]}/{key[1]}: 'empty_guid_ok' must be a list of parameter names.")
         out[key] = {
             "access": r["access"],
             "reason": _clean_text(r.get("reason", "")),
@@ -181,8 +203,30 @@ def load_overrides(path: Path) -> Dict[tuple, Dict[str, Any]]:
             "auth_ticket": r.get("auth_ticket"),
             "ui_name": _clean_text(r.get("ui_name", "")),
             "not_in_spec": r.get("not_in_spec"),
+            "cost": _clean_text(r.get("cost", "")),
+            "publish": _clean_text(r.get("publish", "")),
+            "no_permission_check": bool(r.get("no_permission_check", False)),
+            "caveat": _clean_text(r.get("caveat", "")),
+            "empty_guid_ok": list(egk),
         }
     return out
+
+
+def apply_guards(entry: Dict[str, Any], ov: Optional[Dict[str, Any]], auto_empty_ok: Optional[List[str]] = None) -> None:
+    """Copy the write guards of an override row (and the empty-GUID exceptions) onto a catalog entry."""
+    ov = ov or {}
+    for g in GUARD_TEXT_KEYS:
+        if ov.get(g):
+            entry[g] = ov[g]
+    if ov.get("no_permission_check"):
+        entry["no_permission_check"] = True
+    names = {p["name"] for p in entry.get("params", [])}
+    ok = sorted(set(auto_empty_ok or []) | set(ov.get("empty_guid_ok") or []))
+    unknown = [n for n in ok if n not in names]
+    if unknown:
+        raise SystemExit(f"{entry['service']}/{entry['name']}: empty_guid_ok names unknown parameter(s) {', '.join(unknown)}.")
+    if ok:
+        entry["empty_guid_ok"] = ok
 
 
 # ------------------------------------------------------------------ HTML (fallback)
@@ -241,6 +285,7 @@ def build_from_html(html_path: Path, overrides_path: Path) -> Dict[str, Any]:
                 entry["note"] = note
             if ov and ov.get("ui_name"):
                 entry["ui_name"] = ov["ui_name"]
+            apply_guards(entry, ov)
             methods.append(entry)
     stale = sorted(f"{s}/{n}" for (s, n) in overrides if (s, n) not in seen)
     return _envelope(
@@ -527,6 +572,11 @@ def build(spec_path: Path, overrides_path: Path, html_path: Optional[Path] = Non
             entry["ui_name"] = ov["ui_name"]
         if ov and ov.get("read_only_comment") and not read_only:
             entry["read_only_comment"] = ov["read_only_comment"]
+        auto_ok = [
+            n for n, s in _op_body_props(op).items()
+            if spec_type(s, schemas_raw) == "Guid" and EMPTY_GUID_OK_RE.search((s or {}).get("description") or "")
+        ]
+        apply_guards(entry, ov, auto_ok)
         by_service[service].append(entry)
 
     if ro_conflicts:

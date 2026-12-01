@@ -1,0 +1,2 @@
+packaging/*.sh text eol=lf
+packaging/*.ps1 text eol=crlf

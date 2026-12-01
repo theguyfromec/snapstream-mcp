@@ -417,6 +417,9 @@ def test_w2_social_clip(live, write_run):
         pytest.fail(f"bad --orientation: {exc}", pytrace=False)
     name = {v: n for n, v in server.ORIENTATION_VALUES.items()}[value]
     _clip_flow(
-        live, write_run, kind="social", suffix=" social", orientation=orientation, subtitles=True,
-        needles=((f"Orientation: {value} ({name})", "orientation line"), ("Subtitles:   True", "subtitles line")),
+        live, write_run, kind="social", suffix=" social", orientation=orientation, subtitles=True, acknowledge_cost=True,
+        needles=(
+            (f"Orientation: {value} ({name})", "orientation line"), ("Subtitles:   True", "subtitles line"),
+            ("!! COST:", "cost banner"), ("Acknowledged: acknowledge_cost=true", "acknowledgment line"),
+        ),
     )

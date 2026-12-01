@@ -70,6 +70,18 @@ def test_bad_search_type_refused_without_a_call(live):
     assert _calls(live, mark) == [], "an API call was made for a bad search type"
 
 
+def test_sort_required_and_bad_enum_refused_without_a_call(live):
+    mark = len(live.call_log)
+    for method in ("GetMyBookmarks", "GetAllBookmarks"):
+        out = live.run(server.ss_call_read("Library", method, {}))
+        assert out.get("kind") == "sort_required", f"Library/{method} without sorts was not refused locally"
+    out = live.run(server.ss_call_read("Scheduler", "GetRecordingJobs", {"sorts": [{"Column": 0, "Order": "sideways"}]}))
+    assert "error" in out and "ColumnSortOrder" in out["error"], "an unknown ColumnSortOrder name was not refused"
+    out = live.run(server.ss_call_read("Search", "SearchAiringsCount", {"search": "news", "type": "bogus"}))
+    assert "error" in out and "EpisodeSearchTypes" in out["error"], "an unknown flag name was not refused"
+    assert _calls(live, mark) == [], "an API call was made for a locally refused read"
+
+
 def _clip_props(media_item, **extra):
     props = {
         "ClipPropertiesType": 1,
@@ -112,6 +124,46 @@ def test_millisecond_positions_refused(live, media_item):
     out = live.run(server.ss_stage_clip(media_item["Id"], 60_000, 70_000, "MCP live guard test (never committed)"))
     assert "error" in out and out.get("kind") == "invalid_argument", "ss_stage_clip accepted ms-sized positions"
     assert server.ss_pending_writes()["count"] == 0, "a refused stage left a pending write"
+
+
+def test_write_outside_the_profile_refused_locally(live):
+    # The live runtime's profile mirrors the write firewall, so RecordAiring cannot even be staged.
+    mark = len(live.call_log)
+    out = server.ss_stage_write("Scheduler", "RecordAiring", {"seriesId": str(uuid.uuid4()), "airingId": str(uuid.uuid4())})
+    assert out.get("status") == "refused" and out.get("kind") == "not_allowed_in_profile", (
+        f"RecordAiring outside the profile was not refused (kind={out.get('kind')})"
+    )
+    assert _calls(live, mark) == [] and server.ss_pending_writes()["count"] == 0, "refused stage made a call or left a pending write"
+
+
+def test_paid_render_needs_acknowledge_cost(live, media_item):
+    mark = len(live.call_log)
+    out = server.ss_stage_write("TaskManager", "AiClipDesigner", {"clipProperties": _clip_props(media_item, Subtitles=True)})
+    assert out.get("kind") == "acknowledgment_required" and out.get("needs") == ["acknowledge_cost"], (
+        f"AiClipDesigner without acknowledge_cost was not refused (kind={out.get('kind')})"
+    )
+    out = live.run(server.ss_stage_clip(media_item["Id"], 60, 70, "MCP live guard test (never committed)", kind="social"))
+    assert out.get("kind") == "acknowledgment_required", "ss_stage_clip social without acknowledge_cost was not refused"
+    assert _calls(live, mark) == [], "an API call was made before the cost acknowledgment"
+    assert server.ss_pending_writes()["count"] == 0, "a refused stage left a pending write"
+
+
+def test_empty_guid_refused_locally(live):
+    mark = len(live.call_log)
+    out = live.run(server.ss_get_media_item("00000000-0000-0000-0000-000000000000"))
+    assert "error" in out and "empty GUID" in out["error"], "the empty GUID itemId was not refused"
+    assert _calls(live, mark) == [], "an API call was made for the empty GUID"
+
+
+def test_random_guid_airing_is_not_found(live):
+    # A random airing id: either a null result (status not_found_or_no_access) or an API fault.
+    out = live.run(server.ss_get_airing(str(uuid.uuid4())))
+    if "error" in out:
+        assert out.get("kind") == "api_fault", f"random airing id: unexpected error kind {out.get('kind')}"
+    else:
+        assert out.get("status") == "not_found_or_no_access" and out.get("hint"), (
+            "random airing id returned null without status not_found_or_no_access"
+        )
 
 
 def test_stage_then_cancel(live, media_item):

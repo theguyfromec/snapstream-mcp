@@ -25,3 +25,6 @@ snapstream_calls.daily.json
 
 # Live integration test reports (method outcomes only, no response bodies)
 live_reports/
+
+# Local topic watch definitions and watermarks
+snapstream_watches.json

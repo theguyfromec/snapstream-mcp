@@ -2813,7 +2813,10 @@
    "read_only": true,
    "access": "read",
    "access_reason": "Finds the Media Item covering or nearest a time on a channel; pure read.",
-   "details": "Requires any one of `Download`, `DeleteShow`, `EditShow`, `WatchShow`, `PlayToSdi`."
+   "details": "Requires any one of `Download`, `DeleteShow`, `EditShow`, `WatchShow`, `PlayToSdi`.",
+   "empty_guid_ok": [
+    "channelId"
+   ]
   },
   {
    "service": "Library",
@@ -3818,7 +3821,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Modifies Media Item metadata.",
-   "details": "Requires `EditShow`."
+   "details": "Requires `EditShow`.",
+   "caveat": "Overwrites the whole media item with what is sent: read it with ss_get_media_item, change only the fields meant to change, and send every other field back unchanged."
   },
   {
    "service": "Library",
@@ -3936,7 +3940,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Changes Bookmark sharing state.",
-   "details": "Requires `WatchShow`."
+   "details": "Requires `WatchShow`.",
+   "caveat": "Known to fail through the API gateway; change the share state in the web app instead."
   },
   {
    "service": "Library",
@@ -4530,7 +4535,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Creates a saved-search alert and can send a test email.",
-   "details": "Requires `SavedSearch`."
+   "details": "Requires `SavedSearch`.",
+   "caveat": "sendTestEmail=true sends a real email at once, so it is forced to false unless acknowledge_public=true."
   },
   {
    "service": "NotifierManager",
@@ -4644,7 +4650,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Saves changes to a saved-search alert and can send a test email.",
-   "details": "Requires any one of `SavedSearch`, `SavedSearchAdmin`."
+   "details": "Requires any one of `SavedSearch`, `SavedSearchAdmin`.",
+   "caveat": "sendTestEmail=true sends a real email at once, so it is forced to false unless acknowledge_public=true."
   },
   {
    "service": "NotifierManager",
@@ -4943,7 +4950,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Submits a support ticket to SnapStream with optional file and URL attachments; external send.",
-   "details": "Requires `RequestSupport`."
+   "details": "Requires `RequestSupport`.",
+   "publish": "Submits a support ticket to SnapStream support, with the name, email and phone number given."
   },
   {
    "service": "NotifierManager",
@@ -4964,7 +4972,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Sends a test alert email.",
-   "details": "Requires `SavedSearch`."
+   "details": "Requires `SavedSearch`.",
+   "publish": "Sends a real test alert email to the alert's recipients."
   },
   {
    "service": "Scheduler",
@@ -7246,7 +7255,10 @@
    "access": "read",
    "access_reason": "Reads recording decisions made against live feed events; no side effects.",
    "valid_ticket_only": true,
-   "details": "Requires `ValidTicket`. Guarded by ValidTicket alone, so it fails over the gateway on builds without the SCRUM-7181 fix."
+   "details": "Requires `ValidTicket`. Guarded by ValidTicket alone, so it fails over the gateway on builds without the SCRUM-7181 fix.",
+   "empty_guid_ok": [
+    "eventId"
+   ]
   },
   {
    "service": "Scheduler",
@@ -7298,7 +7310,12 @@
    "access": "read",
    "access_reason": "Reads the vendor origin and usage terms behind a recorded item; no side effects.",
    "valid_ticket_only": true,
-   "details": "Requires `ValidTicket`. Guarded by ValidTicket alone, so it fails over the gateway on builds without the SCRUM-7181 fix."
+   "details": "Requires `ValidTicket`. Guarded by ValidTicket alone, so it fails over the gateway on builds without the SCRUM-7181 fix.",
+   "empty_guid_ok": [
+    "recordingId",
+    "recordingJobId",
+    "selectionId"
+   ]
   },
   {
    "service": "Scheduler",
@@ -8198,7 +8215,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Schedules 24/7 block-based recording of a channel.",
-   "details": "Requires `CreateRecording`."
+   "details": "Requires `CreateRecording`.",
+   "caveat": "Records the channel around the clock and keeps a tuner busy until the job is deleted."
   },
   {
    "service": "Scheduler",
@@ -8230,7 +8248,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Schedules 24/7 guide-based recording of a channel.",
-   "details": "Requires `CreateRecording`. Also gated by the `Allow247Recording`, `AllowEPG` feature."
+   "details": "Requires `CreateRecording`. Also gated by the `Allow247Recording`, `AllowEPG` feature.",
+   "caveat": "Records the channel around the clock and keeps a tuner busy until the job is deleted."
   },
   {
    "service": "Scheduler",
@@ -8660,7 +8679,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Resets a tuner, interrupting anything on it.",
-   "details": "Requires `EditSettings`."
+   "details": "Requires `EditSettings`.",
+   "caveat": "A wrong tunerId does nothing and still reports success; confirm the id before staging."
   },
   {
    "service": "Scheduler",
@@ -9358,7 +9378,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Creates a task rule (automation).",
-   "details": "Requires any one of `PostProcessAdmin`, `EditSettings`."
+   "details": "Requires any one of `PostProcessAdmin`, `EditSettings`.",
+   "caveat": "The rule's Enabled defaults to false (set it to run the rule), Trigger is required, and the rule runs as the system account, not the API user."
   },
   {
    "service": "TaskManager",
@@ -9378,7 +9399,9 @@
    "access": "write",
    "access_reason": "Creates a task list that renders an AI-designed social clip.",
    "details": "No TicketPermission attribute on this operation.",
-   "ui_name": "Create for Social"
+   "ui_name": "Create for Social",
+   "cost": "Starts paid AI rendering (Create for Social: AI layout, titles and subtitles); every commit is a new billed render.",
+   "no_permission_check": true
   },
   {
    "service": "TaskManager",
@@ -9403,7 +9426,9 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Runs a task rule's actions on multiple media items.",
-   "details": "Requires `RunWorkflow`."
+   "details": "Requires `RunWorkflow`.",
+   "cost": "Depending on the rule's actions it may start paid AI rendering or transcription for every item given.",
+   "publish": "Runs the rule's actions on every item given; depending on those actions it may post, send, upload or stream outside SnapStream. Read the rule (TaskManager/GetTaskRule) first."
   },
   {
    "service": "TaskManager",
@@ -9432,7 +9457,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Shares a batch of clips via SnapStream cloud; external send.",
-   "details": "Requires `EmailClip`. Also gated by the `ValidSupportContract`, `AllowShareClip`, `AllowH264` feature."
+   "details": "Requires `EmailClip`. Also gated by the `ValidSupportContract`, `AllowShareClip`, `AllowH264` feature.",
+   "publish": "Shares the clips through the SnapStream cloud: links go to the recipients and open outside SnapStream."
   },
   {
    "service": "TaskManager",
@@ -9490,7 +9516,8 @@
    "access": "write",
    "access_reason": "Uploads a batch of clips to YouTube.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `UploadClip` when `clipYouTubeProperties.PostingType` is 3 (PostImmediate); `QueueYouTubeClip` when `clipYouTubeProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalUpload`, `AllowH264` feature."
+   "details": "Requires any one of `UploadClip` when `clipYouTubeProperties.PostingType` is 3 (PostImmediate); `QueueYouTubeClip` when `clipYouTubeProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalUpload`, `AllowH264` feature.",
+   "publish": "Uploads to a YouTube channel; who can see it depends on Privacy."
   },
   {
    "service": "TaskManager",
@@ -9516,7 +9543,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Clips and posts to Bluesky; external publish.",
-   "details": "Requires `BlueskyVideo`. Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `BlueskyVideo`. Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to a Bluesky account, visible to the public. Bluesky ignores Queue and posts at once."
   },
   {
    "service": "TaskManager",
@@ -9545,7 +9573,8 @@
    "access": "write",
    "access_reason": "Clips and posts to Facebook; external publish.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `FacebookVideo` when `clipFacebookProperties.PostingType` is 3 (PostImmediate); `QueueFacebookPost` when `clipFacebookProperties.PostingType` is 1 (Queue); `ScheduleFacebookPost` when `clipFacebookProperties.PostingType` is 2 (Schedule). Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires any one of `FacebookVideo` when `clipFacebookProperties.PostingType` is 3 (PostImmediate); `QueueFacebookPost` when `clipFacebookProperties.PostingType` is 1 (Queue); `ScheduleFacebookPost` when `clipFacebookProperties.PostingType` is 2 (Schedule). Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to a Facebook page, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
@@ -9572,7 +9601,8 @@
    "access": "write",
    "access_reason": "Clips and posts video to Slack; external message.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires `SlackVideo` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `SlackVideo` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
@@ -9598,7 +9628,8 @@
    "access": "write",
    "access_reason": "Clips and posts a GIF to Slack; external message.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowClipping`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowClipping`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
@@ -9626,7 +9657,8 @@
    "access": "write",
    "access_reason": "Clips and posts to Twitter/X; external publish.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `TweetVideo` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires any one of `TweetVideo` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowClipping`, `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
@@ -9653,7 +9685,8 @@
    "access": "write",
    "access_reason": "Clips and uploads to YouTube; external publish.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `UploadClip` when `clipYouTubeProperties.PostingType` is 3 (PostImmediate); `QueueYouTubeClip` when `clipYouTubeProperties.PostingType` is 1 (Queue). Also gated by the `AllowClipping`, `AllowExternalUpload`, `AllowH264` feature."
+   "details": "Requires any one of `UploadClip` when `clipYouTubeProperties.PostingType` is 3 (PostImmediate); `QueueYouTubeClip` when `clipYouTubeProperties.PostingType` is 1 (Queue). Also gated by the `AllowClipping`, `AllowExternalUpload`, `AllowH264` feature.",
+   "publish": "Uploads to a YouTube channel; who can see it depends on Privacy."
   },
   {
    "service": "TaskManager",
@@ -9926,7 +9959,9 @@
    "access": "write",
    "access_reason": "Creates a new Create for Social clip from a library clip.",
    "details": "No TicketPermission attribute on this operation.",
-   "ui_name": "Create for Social"
+   "ui_name": "Create for Social",
+   "cost": "Starts paid AI rendering of a new Create for Social clip from an existing clip; every commit is a new billed render.",
+   "no_permission_check": true
   },
   {
    "service": "TaskManager",
@@ -9985,7 +10020,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Emails a clip, transcoding if needed; external message.",
-   "details": "Requires `EmailClip`. Also gated by these features: `AllowEmailClip`; `AllowH264` when `clipProperties.Format` is 9 (H264)."
+   "details": "Requires `EmailClip`. Also gated by these features: `AllowEmailClip`; `AllowH264` when `clipProperties.Format` is 9 (H264).",
+   "publish": "Emails the clip to the addresses in To."
   },
   {
    "service": "TaskManager",
@@ -10006,7 +10042,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Exports a file to an export destination.",
-   "details": "Requires `CreatePostProcess`."
+   "details": "Requires `CreatePostProcess`.",
+   "publish": "Sends the file outside SnapStream, to the export destination named in the request."
   },
   {
    "service": "TaskManager",
@@ -10083,7 +10120,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Triggers a federated playlist transfer.",
-   "details": "Requires `RemoteSearch`. Also gated by the `AllowLinkedServers` feature."
+   "details": "Requires `RemoteSearch`. Also gated by the `AllowLinkedServers` feature.",
+   "publish": "Sends the playlist's files outside SnapStream, to a remote federation target."
   },
   {
    "service": "TaskManager",
@@ -10107,7 +10145,8 @@
    "access": "write",
    "access_reason": "Triggers an upload to S3 for federated download.",
    "valid_ticket_only": true,
-   "details": "Requires `ValidTicket`. Also gated by the `AllowLinkedServers` feature. Guarded by ValidTicket alone, so it fails over the gateway on builds without the SCRUM-7181 fix."
+   "details": "Requires `ValidTicket`. Also gated by the `AllowLinkedServers` feature. Guarded by ValidTicket alone, so it fails over the gateway on builds without the SCRUM-7181 fix.",
+   "publish": "Uploads the file outside SnapStream, to S3 storage for federated download by other instances."
   },
   {
    "service": "TaskManager",
@@ -11340,7 +11379,8 @@
    "access": "write",
    "access_reason": "Posts a clip to a Facebook Page.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `FacebookVideo` when `clipFacebookProperties.PostingType` is 3 (PostImmediate); `QueueFacebookPost` when `clipFacebookProperties.PostingType` is 1 (Queue); `ScheduleFacebookPost` when `clipFacebookProperties.PostingType` is 2 (Schedule). Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires any one of `FacebookVideo` when `clipFacebookProperties.PostingType` is 3 (PostImmediate); `QueueFacebookPost` when `clipFacebookProperties.PostingType` is 1 (Queue); `ScheduleFacebookPost` when `clipFacebookProperties.PostingType` is 2 (Schedule). Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to a Facebook page, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
@@ -11364,7 +11404,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Posts an existing clip to Bluesky; external publish.",
-   "details": "Requires `BlueskyVideo`. Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `BlueskyVideo`. Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to a Bluesky account, visible to the public. Bluesky ignores Queue and posts at once."
   },
   {
    "service": "TaskManager",
@@ -11398,7 +11439,8 @@
    "access": "write",
    "access_reason": "Posts an existing moment to social platforms.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `QueueFacebookPost` when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.PostType` is 1 (Queue); `FacebookScreenshot` when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 3 (ScreenShot), or when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 1 (Message); `FacebookVideo` when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 1 (Message), or when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 2 (Clip); `QueueTweet` when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.PostType` is 1 (Queue); `TweetScreenshot` when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 4 (GIF), or when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 3 (ScreenShot), or when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 1 (Message); `TweetVideo` when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 1 (Message), or when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType`..."
+   "details": "Requires any one of `QueueFacebookPost` when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.PostType` is 1 (Queue); `FacebookScreenshot` when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 3 (ScreenShot), or when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 1 (Message); `FacebookVideo` when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 1 (Message), or when `socialPostProperties.To` is 2 (Facebook) and `socialPostProperties.ItemType` is 2 (Clip); `QueueTweet` when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.PostType` is 1 (Queue); `TweetScreenshot` when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 4 (GIF), or when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 3 (ScreenShot), or when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 1 (Message); `TweetVideo` when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType` is 1 (Message), or when `socialPostProperties.To` is 1 (Twitter) and `socialPostProperties.ItemType`...",
+   "publish": "Posts an existing moment to the social account chosen by To and ToAccountId (X, Facebook, Slack, YouTube or Bluesky)."
   },
   {
    "service": "TaskManager",
@@ -11452,7 +11494,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Resets a task list so it reruns from the start.",
-   "details": "Requires `PostProcessAdmin`."
+   "details": "Requires `PostProcessAdmin`.",
+   "publish": "Reruns every task in the list from the start; a list that posted, sent, uploaded or streamed outside SnapStream does so again. Read it with ss_get_job first."
   },
   {
    "service": "TaskManager",
@@ -11477,7 +11520,9 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Runs a task rule's actions on a media item.",
-   "details": "Requires `CreatePostProcess`."
+   "details": "Requires `CreatePostProcess`.",
+   "cost": "Depending on the rule's actions it may start paid AI rendering or transcription.",
+   "publish": "Runs the rule's actions on the item; depending on those actions it may post, send, upload or stream outside SnapStream. Read the rule (TaskManager/GetTaskRule) first."
   },
   {
    "service": "TaskManager",
@@ -11568,7 +11613,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Shares a clip via SnapStream cloud; external send.",
-   "details": "Requires `EmailClip`. Also gated by the `ValidSupportContract`, `AllowShareClip`, `AllowH264` feature."
+   "details": "Requires `EmailClip`. Also gated by the `ValidSupportContract`, `AllowShareClip`, `AllowH264` feature.",
+   "publish": "Shares the clip through the SnapStream cloud: a link goes to the recipients and opens outside SnapStream."
   },
   {
    "service": "TaskManager",
@@ -11618,7 +11664,8 @@
    "access": "write",
    "access_reason": "Posts a clip to Slack.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires `SlackVideo` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `SlackVideo` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
@@ -11643,7 +11690,8 @@
    "access": "write",
    "access_reason": "Posts a clip as GIF to Slack.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
@@ -11668,7 +11716,8 @@
    "access": "write",
    "access_reason": "Posts an existing GIF to Slack.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
@@ -11693,7 +11742,8 @@
    "access": "write",
    "access_reason": "Posts an image to Slack.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `SlackScreenshot` when `clipSlackProperties.PostingType` is 3 (PostImmediate). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts into a Slack channel of a connected workspace, seen by everyone in that channel."
   },
   {
    "service": "TaskManager",
@@ -11716,7 +11766,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Stops a running task.",
-   "details": "Requires any one of `PostProcessAdmin`, `RunWorkflow`, `CreatePostProcess`."
+   "details": "Requires any one of `PostProcessAdmin`, `RunWorkflow`, `CreatePostProcess`.",
+   "caveat": "Stopping a task re-queues it, so it runs again. To cancel a job, stage TaskManager/DeleteTaskList for its task list instead."
   },
   {
    "service": "TaskManager",
@@ -11745,7 +11796,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Starts a Facebook Live stream; external publish.",
-   "details": "Requires `FacebookLive`. Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires `FacebookLive`. Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Starts a public live stream to Facebook Live."
   },
   {
    "service": "TaskManager",
@@ -11773,7 +11825,8 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Starts a live stream to YouTube; external publish.",
-   "details": "Requires `YouTubeLive`. Also gated by the `AllowH264`, `AllowExternalUpload` feature."
+   "details": "Requires `YouTubeLive`. Also gated by the `AllowH264`, `AllowExternalUpload` feature.",
+   "publish": "Starts a live stream to YouTube Live."
   },
   {
    "service": "TaskManager",
@@ -11868,7 +11921,9 @@
    "read_only": false,
    "access": "write",
    "access_reason": "Starts transcription and writes an .srt file.",
-   "details": "Requires `Transcription`. Also gated by the `AllowTranscribe` feature."
+   "details": "Requires `Transcription`. Also gated by the `AllowTranscribe` feature.",
+   "cost": "Starts paid AI transcription of the whole media item.",
+   "caveat": "A returned empty GUID means the item was not found and nothing was queued. Confirm the item with ss_get_media_item first."
   },
   {
    "service": "TaskManager",
@@ -11928,7 +11983,8 @@
    "access": "write",
    "access_reason": "Posts a clip to Twitter/X.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `TweetVideo` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires any one of `TweetVideo` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowH264`, `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
@@ -11954,7 +12010,8 @@
    "access": "write",
    "access_reason": "Posts a clip as GIF to Twitter/X.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `TweetScreenshot` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires any one of `TweetScreenshot` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
@@ -11980,7 +12037,8 @@
    "access": "write",
    "access_reason": "Posts an existing GIF to Twitter/X.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `TweetScreenshot` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires any one of `TweetScreenshot` when `clipTweetProperties.PostingType` is 3 (PostImmediate); `QueueTweet` when `clipTweetProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
@@ -12006,7 +12064,8 @@
    "access": "write",
    "access_reason": "Posts a screenshot to Twitter/X.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `TweetScreenshot` when `tweetProperties.PostType` is 3 (PostImmediate); `QueueTweet` when `tweetProperties.PostType` is 1 (Queue). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature."
+   "details": "Requires any one of `TweetScreenshot` when `tweetProperties.PostType` is 3 (PostImmediate); `QueueTweet` when `tweetProperties.PostType` is 1 (Queue). Also gated by the `AllowExternalMessaging`, `AllowSocialMedia` feature.",
+   "publish": "Posts to an X (Twitter) account, visible to the public. PostingType 3 (PostImmediate) posts at once, 1 (Queue) queues it."
   },
   {
    "service": "TaskManager",
@@ -12026,7 +12085,9 @@
    "access": "write",
    "access_reason": "Re-renders an existing Create for Social clip.",
    "details": "No TicketPermission attribute on this operation.",
-   "ui_name": "Create for Social"
+   "ui_name": "Create for Social",
+   "cost": "Re-renders a Create for Social clip with paid AI rendering; every commit is a new billed render.",
+   "no_permission_check": true
   },
   {
    "service": "TaskManager",
@@ -12052,7 +12113,8 @@
    "access": "write",
    "access_reason": "Uploads a clip to an external site.",
    "note": "Permission requirement depends on the input properties; base permission(s) shown.",
-   "details": "Requires any one of `UploadClip` when `clipYouTubeProperties.PostingType` is 3 (PostImmediate); `QueueYouTubeClip` when `clipYouTubeProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalUpload`, `AllowH264` feature."
+   "details": "Requires any one of `UploadClip` when `clipYouTubeProperties.PostingType` is 3 (PostImmediate); `QueueYouTubeClip` when `clipYouTubeProperties.PostingType` is 1 (Queue). Also gated by the `AllowExternalUpload`, `AllowH264` feature.",
+   "publish": "Uploads to a YouTube channel; who can see it depends on Privacy."
   },
   {
    "service": "FileAccess",

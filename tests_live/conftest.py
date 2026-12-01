@@ -35,6 +35,7 @@ Safety:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as _dt
 import os
 import sys
@@ -46,6 +47,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+LIVE_WRITE_PROFILE = "admin"
+LIVE_WRITE_ALLOWLIST = "TaskManager/ClipFile,TaskManager/AiClipDesigner,Library/DeleteMediaItem"
 
 from tests_live.helpers import (  # noqa: E402
     LiveReport, LiveSession, WriteFirewall, harden_failure_options, install_firewall, short, strip_frame_values,
@@ -161,7 +165,9 @@ def live(pytestconfig) -> LiveSession:
     expected = os.environ.get(EXPECTED_HOST_ENV, "").strip() or DEFAULT_EXPECTED_HOST
     try:
         cfg = load_config()
-        settings = Settings.from_env()
+        # The write profile mirrors the write firewall: only the methods the write tier may send
+        # can be staged at all, whatever SNAPSTREAM_MCP_WRITE_PROFILE says in this shell.
+        settings = dataclasses.replace(Settings.from_env(), write_profile=LIVE_WRITE_PROFILE, write_allowlist=LIVE_WRITE_ALLOWLIST)
     except ConfigError as exc:  # the message names keys and files, never values
         pytest.exit(f"live suite: configuration problem: {exc}", returncode=3)
     # base_url is the shared API gateway (api.snapstream.com) for every tenant; the tenant is chosen

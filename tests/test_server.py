@@ -152,11 +152,12 @@ def test_search_type_rejects_unknown_names_without_calling(rt, api, bad):
     assert api.api_requests == []
 
 
-def test_scheduler_status_combines_three_reads(rt, api):
+def test_scheduler_status_combines_four_reads(rt, api):
     out = run(server.ss_scheduler_status())
-    assert set(out) == {"GetStats", "GetUpdateStatus", "GetLastRebuild"}
+    assert {"GetStats", "GetUpdateStatus", "GetLastRebuild", "GetDataExtents", "guide_runway_hours"} <= set(out)
+    assert out["guide_runway_hours"] is None  # the mock returns no extents
     paths = [r.url.path.rsplit("/", 1)[-1] for r in api.api_requests]
-    assert paths == ["GetStats", "GetUpdateStatus", "GetLastRebuild"]
+    assert paths == ["GetStats", "GetUpdateStatus", "GetLastRebuild", "GetDataExtents"]
 
 
 def test_guide_dates_sent_in_wcf_form(rt, api):
@@ -529,7 +530,7 @@ def _staged_cp(rt, out):
 
 
 def test_stage_clip_social_defaults_to_vertical(rt, api):
-    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "Vertical cut", kind="social"))
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "Vertical cut", kind="social", acknowledge_cost=True))
     assert out["status"] == "staged", out
     cp = _staged_cp(rt, out)
     assert cp["Orientation"] == 0 and cp["Layout"] == 0 and cp["Subtitles"] is True
@@ -541,7 +542,7 @@ def test_stage_clip_social_defaults_to_vertical(rt, api):
     ("vertical", 0), ("Horizontal", 1), ("SQUARE", 2), (" square ", 2), (0, 0), (1, 1), (2, 2), ("1", 1),
 ])
 def test_stage_clip_social_orientation_names_and_integers(rt, api, orientation, expected):
-    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", orientation=orientation))
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", orientation=orientation, acknowledge_cost=True))
     assert out["status"] == "staged", out
     assert _staged_cp(rt, out)["Orientation"] == expected
     name = {0: "Vertical", 1: "Horizontal", 2: "Square"}[expected]
@@ -562,14 +563,18 @@ def test_stage_clip_orientation_ignored_for_standard_clips(rt, api):
 
 
 def test_stage_clip_social_payload(rt, api):
-    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "Horizontal cut", kind="Social", orientation="horizontal", layout="split"))
+    out = run(server.ss_stage_clip(
+        ITEM_ID, 10, 40, "Horizontal cut", kind="Social", orientation="horizontal", layout="split", acknowledge_cost=True,
+    ))
     assert out["status"] == "staged", out
     assert out["method"] == "TaskManager/AiClipDesigner"
     cp = _staged_cp(rt, out)
     assert cp["Subtitles"] is True and cp["Orientation"] == 1 and cp["Layout"] == 3
     assert "subtitles" not in cp
     assert "(web app: Create for Social)" in out["preview"]
-    no_subs = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", orientation=0, subtitles=False, layout=2))
+    no_subs = run(server.ss_stage_clip(
+        ITEM_ID, 10, 40, "x", kind="social", orientation=0, subtitles=False, layout=2, acknowledge_cost=True,
+    ))
     cp2 = _staged_cp(rt, no_subs)
     assert cp2["Subtitles"] is False and cp2["Layout"] == 2 and cp2["Orientation"] == 0
 
@@ -614,7 +619,7 @@ def test_stage_clip_runs_the_nested_field_check(rt, api, monkeypatch, bad_field)
     # ss_stage_clip builds clipProperties itself; a wrong-case or misspelled key it produced would
     # still be refused by the stager's nested check, because both tools stage through it.
     monkeypatch.setattr(server, "_SOURCE_FIELDS", server._SOURCE_FIELDS + (("Id", bad_field),))
-    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social"))
+    out = run(server.ss_stage_clip(ITEM_ID, 10, 40, "x", kind="social", acknowledge_cost=True))
     assert out["status"] == "refused" and bad_field in out["error"], out
     assert rt.stager.pending()["count"] == 0
 
@@ -643,7 +648,7 @@ def test_stage_clip_bounds_and_access(rt, api):
 
 
 @pytest.mark.parametrize("service", ["Config", "Configuration"])
-def test_stage_write_accepts_gateway_path_alias(rt, api, service):
+def test_stage_write_accepts_gateway_path_alias(rt, api, service, admin_profile):
     staged = server.ss_stage_write(service, "DeleteProfile", {"id": GUID}, reason="alias test")
     assert staged["status"] == "staged" and staged["method"] == "Configuration/DeleteProfile"
     out = run(server.ss_commit_write(staged["token"], None))
@@ -695,3 +700,66 @@ def test_transcript_refusal_mentions_item_id(rt, api):
     out = run(server.ss_get_transcript(GUID))
     assert out["kind"] == "not_found_or_no_access"
     assert "ItemId" in out["error"]
+
+
+# ------------------------------------------------- instructions follow the profile
+import re  # noqa: E402
+
+from .conftest import use_policy  # noqa: E402
+
+TOOL_RE = re.compile(r"\bss_[a-z_]+")
+
+
+@pytest.mark.parametrize("profile", ["none", "clipping", "scheduling", "topic_watch", "admin", ""])
+def test_instructions_and_descriptions_name_only_listed_tools(rt, profile):
+    use_policy(rt, profile)
+    tools = run(server.mcp.list_tools())
+    names = {t.name for t in tools}
+    text = server.mcp.instructions
+    assert set(TOOL_RE.findall(text)) <= names, (profile, set(TOOL_RE.findall(text)) - names)
+    assert "third-party broadcast speech" in text and "single SnapStream user mapped to this API client ID" in text
+    for t in tools:
+        desc = t.description or ""
+        for m in TOOL_RE.finditer(desc):
+            if m.group(0) not in names:
+                window = desc[m.start(): m.end() + 80]
+                assert "listed" in window, (profile, t.name, m.group(0))
+
+
+def test_read_only_instructions_say_so(rt):
+    use_policy(rt, "none")
+    text = server.mcp.instructions
+    assert "read-only" in text and "ss_stage_write" not in text and "ss_stage_recording" not in text
+    assert "ss_watch_add" not in text and "ss_find_airings" in text
+    use_policy(rt, "clipping")
+    text = server.mcp.instructions
+    assert "ss_stage_write (or ss_stage_clip)" in text and "ss_stage_recording" not in text
+    use_policy(rt, "")
+    assert "ss_stage_recording" in server.mcp.instructions and "ss_watch_poll" in server.mcp.instructions
+
+
+def test_tool_list_stays_within_its_size_budget(rt):
+    # Every tool definition is sent to the model every turn; keep the default (task force) list lean.
+    use_policy(rt, "")
+    tools = run(server.mcp.list_tools())
+    size = len(json.dumps([t.model_dump(mode="json") for t in tools]))
+    assert len(tools) <= 37 and size <= 65_000, (len(tools), size)
+    assert len(server.mcp.instructions) <= 2_600
+
+
+def test_search_guide_doc_points_at_the_airing_id(rt):
+    tools = {t.name: t for t in run(server.mcp.list_tools())}
+    desc = tools["ss_search_guide"].description
+    assert "Results[].Airing.Id" in desc and "Results.Airing.Id" in desc and "Results.ItemId" not in desc
+    assert "ss_check_schedule" in desc and "airing_id" in desc
+
+
+def test_search_guide_fields_reach_the_airing_id(rt, api):
+    api.routes[("Search", "SearchAirings")] = {"SearchAiringsResult": {"NumberOfResults": 1, "Results": [
+        {"Airing": {"Id": GUID, "Title": "News at 6", "StartTime": "/Date(1795550400000)/"},
+         "Channel": {"Callsign": "KPRC"}, "Highlighted_AiringTitle": "<em>News</em> at 6"},
+    ]}}
+    out = run(server.ss_search_guide("news", fields=["Results.Airing.Id", "Results.Channel.Callsign"]))
+    hit = out["result"]["Results"][0]
+    assert hit == {"Airing": {"Id": GUID}, "Channel": {"Callsign": "KPRC"}}, out
+    assert not out.get("fields_unmatched")

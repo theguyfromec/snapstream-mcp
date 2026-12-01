@@ -285,11 +285,14 @@ def test_clip_stage_refuses_wrong_case_and_unknown_fields(stager):
     r = stager.stage("TaskManager", "AiClipDesigner", body)
     assert r["status"] == "refused" and "unknown field(s) Orientationn" in r["error"]
     ok = clip_props(Subtitles=True, Orientation=1, Layout=0)
-    assert stager.stage("TaskManager", "AiClipDesigner", ok)["status"] == "staged"
+    assert stager.stage("TaskManager", "AiClipDesigner", ok, acknowledge_cost=True)["status"] == "staged"
 
 
 def test_existing_clip_methods_need_no_positions(stager):
-    r = stager.stage("TaskManager", "DesignExistingClip", {"clipProperties": {"ClipPropertiesType": 1, "ExistingItemId": GUID}})
+    r = stager.stage(
+        "TaskManager", "DesignExistingClip", {"clipProperties": {"ClipPropertiesType": 1, "ExistingItemId": GUID}},
+        acknowledge_cost=True,
+    )
     assert r["status"] == "staged", r
 
 
@@ -372,7 +375,8 @@ def test_verify_hint_mapping():
     # Every task-list creator, the "Check with <read>" wording, and alerts.
     for m in ("TranscribeRecording", "ClipAndSlack", "ExportFile", "ClipFile"):
         assert verify_hint(m).startswith("Check with TaskManager/GetTaskLists"), m
-    assert verify_hint("RecordAiring").startswith("Check with Scheduler/GetRecordingJobs")
+    assert verify_hint("RecordAiring").startswith("Check with Scheduler/GetCurrentAndUpcomingRecordings")
+    assert "GetRecordingJobs" in verify_hint("RecordAiring") and "ss_check_schedule" in verify_hint("RecordAiring")
     assert "NotifierManager/GetMyAlerts" in verify_hint("AddAlert")
     assert verify_hint("AddTaskAction") == "Re-read the object before retrying."  # returns an action id, not a task list
 

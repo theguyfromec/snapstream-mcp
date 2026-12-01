@@ -173,6 +173,18 @@ def test_guide_search_type_named(live, name):
     assert out["params_sent"]["type"] == GUIDE_SEARCH_TYPES[name], f"guide type {name} sent as the wrong flag value"
 
 
+def test_guide_search_hits_carry_the_airing_id(live):
+    out = ok(live, live.run(server.ss_search_guide("news", count=3, fields=["Results.Airing.Id", "Results.Airing.Title"])),
+             "ss_search_guide fields")
+    res = result_of(out)
+    hits = [r for r in as_list(res.get("Results") if isinstance(res, dict) else None) if isinstance(r, dict)]
+    if not hits:
+        pytest.skip("no guide hits for 'news'")
+    assert not out.get("fields_unmatched"), f"Results.Airing.Id did not match: {out.get('fields_unmatched')}"
+    for h in hits:
+        assert usable_guid((h.get("Airing") or {}).get("Id")), "a guide hit has no Results[].Airing.Id"
+
+
 def _first_hits(live, type_name: str, words) -> List[Dict[str, Any]]:
     for w in words:
         out = ok(live, live.run(server.ss_search_recordings(w, count=20, type=type_name)), f"ss_search_recordings type={type_name}")
@@ -242,10 +254,80 @@ def test_recording_jobs_and_detail(live, job_id):
 def test_scheduler_status(live):
     out = live.run(server.ss_scheduler_status())
     live.assert_no_leaks(out, "ss_scheduler_status")
-    for part in ("GetStats", "GetUpdateStatus", "GetLastRebuild"):
+    for part in ("GetStats", "GetUpdateStatus", "GetLastRebuild", "GetDataExtents"):
         assert part in out, f"ss_scheduler_status has no {part}"
         v = out[part]
         assert not (isinstance(v, dict) and "error" in v), f"ss_scheduler_status {part} failed"
+    hours = out.get("guide_runway_hours")
+    assert isinstance(hours, (int, float)), "ss_scheduler_status: guide_runway_hours was not computed from GetDataExtents"
+    assert isinstance(out.get("guide_data_end"), str) and _iso(out["guide_data_end"]), "guide_data_end is not an ISO date"
+
+
+# ------------------------------------------------------------ read conveniences
+def test_fields_and_include_total_on_a_list(live):
+    out = ok(live, live.run(server.ss_list_channels(count=3, fields=["Id"], include_total=True)), "ss_list_channels fields+total")
+    items = as_list(result_of(out))
+    assert all(set(it) <= {"Id"} for it in items if isinstance(it, dict)), "fields=['Id'] kept other fields"
+    assert not (items and out.get("fields_unmatched")), "Id matched nothing on channels"
+    total = out.get("total")
+    assert isinstance(total, int) and total >= len(items), "Scheduler/GetChannelCount total missing or too small"
+    if total > 3:
+        assert out.get("next_index") == len(items), "next_index does not follow the page"
+
+
+def test_media_items_total_and_omit_defaults(live):
+    out = ok(
+        live, live.run(server.ss_list_media_items(count=2, brief=False, omit_defaults=True, include_total=True)),
+        "ss_list_media_items omit_defaults+total",
+    )
+    assert isinstance(out.get("total"), int), "Library/GetMediaItemCount gave no total"
+    for it in as_list(result_of(out)):
+        for k, v in it.items():
+            is_zero = isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0
+            assert v is not False and not is_zero, f"omit_defaults kept a default value in {k}"
+
+
+def test_enum_names_in_call_read(live):
+    params = {"search": "news", "type": "Title|Description"}
+    out = ok(live, live.run(server.ss_call_read("Search", "SearchAiringsCount", params)), "SearchAiringsCount with flag names")
+    assert out["params_sent"]["type"] == 3, "flag names Title|Description were not sent as 3"
+
+
+def test_search_date_operators_use_server_time(live):
+    rt = live.rt
+    if not rt.server_time.known:
+        live.run(server.ss_scheduler_status())  # dates with an offset reveal the server zone
+    if not rt.server_time.known:
+        pytest.skip("server time zone unknown: SNAPSTREAM_SERVER_TZ is not set and no /Date offset was seen")
+    now = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0)
+
+    def count(query: str) -> Dict[str, Any]:
+        return ok(live, live.run(server.ss_count_recording_matches(query, type="captions")), "count with a date operator")
+
+    def n(out: Dict[str, Any]) -> Any:
+        r = result_of(out)
+        return r.get("NumberOfResults") if isinstance(r, dict) else r
+
+    def z(dt: _dt.datetime) -> str:
+        return dt.isoformat().replace("+00:00", "Z")
+
+    base = n(count("news"))
+    if not isinstance(base, int) or base == 0:
+        pytest.skip("no caption hits for the word tried")
+    future = count("news AFTER:" + z(now + _dt.timedelta(days=2)))
+    assert future.get("search_rewritten"), "AFTER: with Z was not rewritten into server-local time"
+    assert n(future) == 0, "AFTER: two days from now still matched (the rewritten operator was not applied)"
+    past = n(count("news AFTER:" + z(now - _dt.timedelta(days=30))))
+    assert isinstance(past, int) and past > 0, "AFTER: 30 days ago matched nothing (operator format not parsed?)"
+
+
+def test_logger_insert_time_is_flagged(live):
+    params = {"count": 3, "reverseTime": True}
+    out = ok(live, live.run(server.ss_call_read("Logger", "GetLogEntries", params)), "Logger/GetLogEntries")
+    items = [it for it in as_list(result_of(out)) if isinstance(it, dict) and "InsertTime" in it]
+    if not items:
+        pytest.skip("no log entries with InsertTime")
+    assert any("InsertTime" in note for note in out.get("notes", [])), "InsertTime came back without the server-local note"
 
 
 # ------------------------------------------------------------------ TaskManager

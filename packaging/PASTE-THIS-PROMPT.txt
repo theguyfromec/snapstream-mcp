@@ -1,0 +1,19 @@
+Please install (or upgrade) the SnapStream MCP server for my Claude Desktop from the package file snapstream-mcp-@VERSION@.zip. It is in my Downloads folder unless I say otherwise; if you cannot find it, ask me where it is.
+
+Credential rules (these matter most):
+- Never ask me for the SnapStream API credentials, and never print, quote, summarize or read back the contents of config.yaml or any file that holds them. Do not open that file yourself and do not edit it.
+- I will type the values into the file myself, in the editor the installer opens. If I start pasting credentials into this chat, stop me.
+- The check command prints only labels, host names, the API user's email address and counts, never the credential values, so its output is safe to show me.
+
+Steps:
+1. Unzip the package into a new folder next to the zip and look at its INSTALL.md.
+2. Run the installer for my operating system, without waiting for the config file:
+   - Windows: powershell -NoProfile -ExecutionPolicy Bypass -File "<unzipped folder>\install.ps1" -NoWait
+   - macOS: bash "<unzipped folder>/install.sh" --no-wait
+   If it stops because Python 3.11+ (or uv) is missing, show me its message and stop there; I will install Python and ask you to continue.
+3. If the installer printed "NEXT: fill in the config file", tell me: fill in config.yaml in the editor that just opened, using the values from 1Password (or whatever secure channel my team uses for the SnapStream API credentials), save it, close the editor, and reply "done" here. Then wait for my reply. If the installer instead finished with "SnapStream MCP is installed" (an upgrade with my existing config), go to step 6. If it stopped with "The check failed", go to step 4 and help me fix the file. If it stopped with "Registration did not complete", show me its message and go to step 5.
+4. After I reply, run the check command the installer printed. If it fails, show me its output and help me fix the file by telling me which key to look at; I make the edits.
+5. Run the register command the installer printed. If it says it found more than one Claude Desktop config file, show me the list and ask which one my Claude Desktop uses (Claude Desktop > Settings > Developer > Edit Config shows it), then run register again with --config-path and that path.
+6. Report back in a few lines: the version installed, the API user email and instance machine from the check, the Claude Desktop config file that was changed and the backup file it made, and remind me to quit Claude Desktop completely and open it again so the snapstream tools appear.
+
+Only change these things: the unzipped package folder, the SnapStream MCP program folder the installer creates, and the "snapstream" entry in the Claude Desktop config (the register command backs that file up first). Do not change anything else on my computer.

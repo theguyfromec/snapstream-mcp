@@ -21,7 +21,7 @@ VERSION_RE = re.compile(r"^\d+\.\d+")
 CORE_TOOLS = {
     "ss_status", "ss_api_catalog", "ss_api_describe", "ss_call_read", "ss_stage_write", "ss_stage_clip",
     "ss_commit_write", "ss_cancel_staged", "ss_pending_writes", "ss_search_recordings", "ss_get_transcript",
-    "ss_list_media_items", "ss_whoami",
+    "ss_list_media_items", "ss_find_airings", "ss_check_schedule",
 }
 
 
@@ -36,6 +36,14 @@ def test_status_config_and_token(live):
         "ss_status: instance label is not the demo instance"
     )
     assert out.get("catalog", {}).get("read", 0) > 0, "ss_status: catalog has no read methods"
+    tz = out.get("server_time_zone") or {}
+    assert tz.get("source") in ("setting", "observed", "unknown"), "ss_status: server_time_zone has no source"
+    assert "setting_error" not in tz, "ss_status: SNAPSTREAM_SERVER_TZ is set but not understood"
+    wp = out.get("write_policy") or {}
+    assert wp.get("profile") == "admin" and "error" not in wp, "ss_status: write_policy is missing or has an error"
+    assert sorted(wp.get("methods") or []) == sorted(
+        ["Library/DeleteMediaItem", "TaskManager/AiClipDesigner", "TaskManager/ClipFile"]
+    ), "ss_status: the live write profile does not match the write firewall"
     live.assert_no_leaks(out, "ss_status")
 
 
@@ -47,8 +55,11 @@ def test_whoami_returns_an_email(live):
 
 def test_api_level_proves_url_path_mapping(live):
     # Configuration is served under the gateway path Config; a 404 here means the mapping broke.
-    for svc in ("Configuration", "Config"):
-        out = live.assert_ok(live.run(server.ss_call_read(svc, "GetApiLevel", {"apiType": 0})), f"{svc}/GetApiLevel")
+    # apiType is an enum: the integer and the member name must send the same value.
+    zero_name = next(n for n, v in live.rt.catalog.enum_values("ApiType").items() if v == 0)
+    for svc, api_type in (("Configuration", 0), ("Config", zero_name)):
+        out = live.assert_ok(live.run(server.ss_call_read(svc, "GetApiLevel", {"apiType": api_type})), f"{svc}/GetApiLevel")
+        assert out["params_sent"]["apiType"] == 0, f"{svc}/GetApiLevel: apiType was not sent as the integer 0"
         assert out.get("method") == "Configuration/GetApiLevel", f"{svc}/GetApiLevel resolved to {out.get('method')}"
         v = out.get("result")
         assert isinstance(v, str) and VERSION_RE.match(v), f"{svc}/GetApiLevel did not return a version string"

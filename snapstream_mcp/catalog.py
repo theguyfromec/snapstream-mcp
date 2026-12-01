@@ -16,11 +16,12 @@ wherever a service is passed in.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .formatting import TICKS_PER_SECOND, is_guid, seconds_to_clock, to_wcf_date
+from .formatting import EMPTY_GUID, TICKS_PER_SECOND, is_guid, seconds_to_clock, to_wcf_date
 
 DATA_FILE = Path(__file__).resolve().parent / "data" / "api_catalog.json"
 VALID_ACCESS = ("read", "write", "blocked")
@@ -33,6 +34,82 @@ MAX_NESTED_DEPTH = 4
 EXISTING_CLIP_TYPES = (3, 8, 10)
 CREATE_IMAGE_TYPE = 12
 EXISTING_CLIP_METHODS = ("CreateGifFromExistingClip", "DesignExistingClip", "UpdateDesign", "BatchShareClip")
+
+# Read methods that fault when their sort list is null or empty, with the column enum the spec names
+# for them (None when the spec names none). Observed live on demo: the bookmark lists fault with
+# "Requested value 'ActualStartTime' was not found" and Scheduler/GetAsRunEntries with "Paged queries
+# require at least 1 sort". When the catalog defines the column enum, a default sort is sent;
+# otherwise the call is refused locally with an explanation (see Catalog.default_sort).
+SORT_REQUIRED: Dict[Tuple[str, str], Tuple[str, Optional[str], str]] = {
+    ("Library", "GetMyBookmarks"): ("sorts", "BookmarkColumn", "Requested value 'ActualStartTime' was not found"),
+    ("Library", "GetAllBookmarks"): ("sorts", "BookmarkColumn", "Requested value 'ActualStartTime' was not found"),
+    ("Library", "GetBookmarks"): ("sorts", "BookmarkColumn", "Requested value 'ActualStartTime' was not found"),
+    ("Scheduler", "GetAsRunEntries"): ("sorts", None, "Paged queries require at least 1 sort"),
+}
+SORT_ALTERNATIVES = {
+    ("Library", "GetMyBookmarks"): "ss_list_clips_and_bookmarks(parentId) lists one recording's clips and bookmarks without a sort.",
+    ("Library", "GetAllBookmarks"): "ss_list_clips_and_bookmarks(parentId) lists one recording's clips and bookmarks without a sort.",
+    ("Library", "GetBookmarks"): "ss_list_clips_and_bookmarks(parentId) lists one recording's clips and bookmarks without a sort.",
+    ("Scheduler", "GetAsRunEntries"): "Scheduler/GetAllAsRunEntries (filters and sorts, not paged) answered without a sort in the live sweep.",
+}
+# Preferred default sort columns, in order, when a column enum is defined. ActualStartTime is the
+# value the bookmark lists fail on, so it is never picked.
+DEFAULT_SORT_COLUMNS = ("CreatedDate", "Created", "Start", "StartTime", "Title", "Name", "Id")
+NEVER_DEFAULT_SORT = ("ActualStartTime",)
+
+# List method -> (count method, {count param: list param}) for include_total. The count gets every
+# list parameter of the same name (or the mapped name); list parameters it does not take are
+# reported in total_note when the caller set them.
+PAIRED_COUNTS: Dict[Tuple[str, str], Tuple[str, Dict[str, str]]] = {
+    ("Library", "GetMediaItems"): ("GetMediaItemCount", {}),
+    ("Library", "GetMediaItemsFiltered"): ("GetMediaItemFilteredCount", {}),
+    ("Library", "GetMediaItemsColumnFiltered"): ("GetMediaItemColumnFilteredCount", {"filters": "filterArrays"}),
+    ("Library", "GetMediaItemsByTag"): ("GetMediaItemsByTagCount", {}),
+    ("Library", "GetMyBookmarks"): ("GetMyBookmarksCount", {}),
+    ("Library", "GetAllBookmarks"): ("GetAllBookmarksCount", {}),
+    ("Library", "GetBookmarks"): ("GetBookmarksCountForParent", {}),
+    ("Library", "GetPlayLists"): ("GetPlayListsCount", {}),
+    ("Scheduler", "GetChannels"): ("GetChannelCount", {}),
+    ("Scheduler", "GetAirings"): ("GetAiringCount", {}),
+    ("Scheduler", "GetEpisodes"): ("GetEpisodeCount", {}),
+    ("Scheduler", "GetMovies"): ("GetMovieCount", {}),
+    ("Scheduler", "GetSeries"): ("GetSeriesCount", {}),
+    ("Scheduler", "GetLineups"): ("GetLineupCount", {}),
+    ("Scheduler", "GetCurrentAndUpcomingRecordings"): ("GetCurrentAndUpcomingRecordingCount", {}),
+    ("Scheduler", "GetCurrentRecordings"): ("GetCurrentRecordingCount", {}),
+    ("Scheduler", "GetUpcomingRecordings"): ("GetUpcomingRecordingCount", {}),
+    ("Scheduler", "GetRecentRecordings"): ("GetRecentRecordingCount", {}),
+    ("Scheduler", "GetRecordingJobs"): ("GetRecordingJobCount", {}),
+    ("Scheduler", "GetAsRunEntries"): ("GetAsRunEntryCount", {}),
+    ("Scheduler", "GetLiveFeedEventItems"): ("GetLiveFeedEventItemCount", {}),
+    ("Search", "SearchAirings"): ("SearchAiringsCount", {}),
+    ("Search", "SearchRecordings"): ("SearchRecordingsCount", {}),
+    ("TaskManager", "GetTaskLists"): ("GetTaskListCount", {}),
+    ("TaskManager", "GetMyTaskLists"): ("GetMyTaskListCount", {}),
+    ("TaskManager", "GetCompletedTaskLists"): ("GetCompletedTaskListCount", {}),
+    ("TaskManager", "GetPendingTaskLists"): ("GetPendingTaskListCount", {}),
+    ("TaskManager", "GetMyCompletedTaskLists"): ("GetMyCompletedTaskListCount", {}),
+    ("TaskManager", "GetMyPendingTaskLists"): ("GetMyPendingTaskListCount", {}),
+    ("TaskManager", "GetTasks"): ("GetTaskCount", {}),
+}
+# Guid parameters that name the one object a call acts on. The empty GUID is refused for them
+# (it never names a real object, and some methods silently do nothing or act on nothing with it),
+# unless the catalog lists the parameter in the method's empty_guid_ok (the spec says Guid.Empty or
+# NULL is meaningful there, or access_overrides.json says so).
+REQUIRED_ID_PARAMS = frozenset((
+    "id", "itemId", "listId", "taskListId", "mediaItem", "mediaItemId", "parentId", "parentItemId",
+    "channelId", "airingId", "seriesId", "movieId", "jobId", "recordingJobId", "recordingId", "bookmarkId",
+    "playListId", "playlistId", "playListItemId", "taskId", "TaskId", "taskRuleId", "channelGroupId",
+    "lineupId", "blastId", "profileId", "variantId", "tunerId", "inputId", "driveId", "selectionId", "eventId",
+))
+# Return types that are not a single object, so a null result is not "not found".
+_SCALAR_RETURNS = frozenset((
+    "", "void", "bool", "int", "long", "uint", "short", "byte", "double", "string", "String", "Guid",
+    "DateTime", "TimeSpan", "object",
+))
+# List parameters that never change the total (paging, ordering and display only).
+COUNT_NEUTRAL_PARAMS = ("index", "count", "sorts", "sort", "highlightStart", "highlightEnd")
+_NAME_FOLD = str.maketrans("", "", " _-")
 
 
 @dataclass(frozen=True)
@@ -54,6 +131,11 @@ class MethodInfo:
     details: str = ""
     ui_name: str = ""
     not_in_spec: bool = False
+    cost: str = ""
+    publish: str = ""
+    no_permission_check: bool = False
+    caveat: str = ""
+    empty_guid_ok: Tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -88,7 +170,34 @@ class MethodInfo:
         }
         if self.ui_name:
             out["ui_name"] = self.ui_name
+        flags = self.flags()
+        if flags:
+            out["flags"] = flags
         return out
+
+    def flags(self) -> List[str]:
+        """Guard flags for writes: cost (paid rendering), publish (leaves SnapStream),
+        no_permission_check (the server checks no permission), caveat (a known pitfall)."""
+        return [n for n, on in (
+            ("cost", bool(self.cost)), ("publish", bool(self.publish)),
+            ("no_permission_check", self.no_permission_check), ("caveat", bool(self.caveat)),
+        ) if on]
+
+    def guard_lines(self) -> List[str]:
+        """Banner lines for a stage preview, most important first."""
+        lines: List[str] = []
+        if self.cost:
+            lines.append(f"!! COST: {self.cost} (needs acknowledge_cost=true)")
+        if self.publish:
+            lines.append(f"!! PUBLIC: {self.publish} (needs acknowledge_public=true)")
+        if self.no_permission_check:
+            lines.append(
+                "!! NO SERVER PERMISSION CHECK: SnapStream checks no permission for this method, so this "
+                "approval is the only control."
+            )
+        if self.caveat:
+            lines.append(f"Caveat: {self.caveat}")
+        return lines
 
     def full(self) -> Dict[str, Any]:
         out = {
@@ -132,6 +241,28 @@ class MethodInfo:
             out["ui_name"] = self.ui_name
         if self.not_in_spec:
             out["not_in_spec"] = True
+        if self.cost:
+            out["cost"] = self.cost + " ss_stage_write needs acknowledge_cost=true."
+        if self.publish:
+            out["publish"] = self.publish + " ss_stage_write needs acknowledge_public=true."
+        if self.no_permission_check:
+            out["no_permission_check"] = "SnapStream checks no permission for this method; the stage and commit approval is the only control."
+        if self.caveat:
+            out["caveat"] = self.caveat
+        required_ids = [n for n, t in self.params if t == "Guid" and n in REQUIRED_ID_PARAMS and n not in self.empty_guid_ok]
+        if required_ids:
+            out["empty_guid_refused"] = required_ids
+        sort = SORT_REQUIRED.get((self.service, self.name))
+        if sort:
+            out["sort_required"] = (
+                f"Faults when {sort[0]} is null or empty (\"{sort[2]}\"). Pass {sort[0]}="
+                '[{"Column": <column value>, "Order": "Ascending" or "Descending"}]'
+                + (f"; the spec names the column enum {sort[1]} but does not define its values." if sort[1]
+                   else "; the spec names no column enum for it.")
+            )
+        pair = PAIRED_COUNTS.get((self.service, self.name))
+        if pair:
+            out["count_method"] = f"{self.service}/{pair[0]} (include_total=true on ss_call_read calls it)"
         return out
 
 
@@ -215,6 +346,11 @@ class Catalog:
                 details=m.get("details", ""),
                 ui_name=m.get("ui_name", ""),
                 not_in_spec=bool(m.get("not_in_spec", False)),
+                cost=m.get("cost", ""),
+                publish=m.get("publish", ""),
+                no_permission_check=bool(m.get("no_permission_check", False)),
+                caveat=m.get("caveat", ""),
+                empty_guid_ok=tuple(m.get("empty_guid_ok") or ()),
             )
             key = (info.service, info.name)
             self._methods[key] = info
@@ -337,8 +473,11 @@ class Catalog:
         if kind in ("enum", "flags"):
             out["kind"] = kind
             out["values"] = dict(s.get("values") or {})
-            if kind == "flags":
-                out["note"] = "Bit flags: send the integer sum of the members you want."
+            out["note"] = (
+                "Bit flags: send member names as a list or 'A|B' (OR-ed), or the integer sum."
+                if kind == "flags"
+                else "Send the member name (case-insensitive) or its integer."
+            )
             return out
         if kind != "object":
             return out if kind else None
@@ -363,6 +502,139 @@ class Catalog:
             )
         out["field_names_are_case_sensitive"] = True
         return out
+
+    # ------------------------------------------------------------ enums
+    def enum_kind(self, typ: str) -> Optional[str]:
+        """'enum' or 'flags' for an enum type (arrays included), else None."""
+        s = self.schemas.get(_bare(typ)[0])
+        kind = s.get("kind") if s else None
+        return kind if kind in ("enum", "flags") else None
+
+    def translate_enum(self, typ: str, value: Any, path: str) -> Any:
+        """One enum value -> its integer. Accepts the member name (case-insensitive; spaces,
+        underscores and hyphens ignored), a digit string or an integer. Flag enums also take a list
+        of names/integers or "A|B" (also "A,B" or "A+B"), OR-ed together. Unknown names and integers
+        outside the enum are refused with the valid names. None passes through."""
+        if value is None:
+            return None
+        base = _bare(typ)[0]
+        flags = self.enum_kind(base) == "flags"
+        values = self.enum_values(base) or {}
+        folded = {n.translate(_NAME_FOLD).lower(): v for n, v in values.items()}
+        valid = ", ".join(f"{n} ({v})" for n, v in values.items())
+        allowed_bits = 0
+        for v in values.values():
+            allowed_bits |= v
+
+        def bad(what: str) -> ValueError:
+            return ValueError(
+                f"{path}: {what} is not a {base} value; use one of {valid}"
+                + (", a list of them, or 'A|B' (OR-ed)" if flags else "")
+            )
+
+        def one(part: Any) -> int:
+            if isinstance(part, bool):
+                raise bad(repr(part))
+            if isinstance(part, float) and part.is_integer():
+                part = int(part)
+            if isinstance(part, int):
+                n = part
+            elif isinstance(part, str):
+                key = part.strip()
+                if key.lstrip("-").isdigit():
+                    n = int(key)
+                else:
+                    hit = folded.get(key.translate(_NAME_FOLD).lower())
+                    if hit is None:
+                        raise bad(repr(part))
+                    return hit
+            else:
+                raise bad(type(part).__name__)
+            if flags:
+                if n < 0 or n & ~allowed_bits:
+                    raise bad(str(n))
+            elif n not in values.values():
+                raise bad(str(n))
+            return n
+
+        if flags:
+            if isinstance(value, (list, tuple)):
+                parts: List[Any] = list(value)
+            elif isinstance(value, str) and re.search(r"[|,+]", value):
+                parts = [x for x in re.split(r"[|,+]", value) if x.strip()]
+            else:
+                parts = [value]
+            if not parts:
+                raise bad("an empty list")
+            total = 0
+            for part in parts:
+                total |= one(part)
+            return total
+        if isinstance(value, (list, tuple, dict)):
+            raise bad(type(value).__name__)
+        return one(value)
+
+    def translate_value(self, typ: str, value: Any, path: str, depth: int = 0) -> Any:
+        """Convert enum names to integers anywhere in a value of type typ: the value itself when typ
+        is an enum, and every enum-typed field of a complex value (nested objects and arrays, with
+        __type selecting a subtype). Keys the schema does not know are left alone (ss_stage_write
+        reports them). Returns a new value; raises ValueError on an unknown enum name."""
+        if value is None or depth > MAX_NESTED_DEPTH + 2:
+            return value
+        base, lists = _bare(typ)
+        if lists:
+            if not isinstance(value, list):
+                return value
+            elem = base + "[]" * (lists - 1)
+            return [self.translate_value(elem, v, f"{path}[{i}]", depth + 1) for i, v in enumerate(value)]
+        if self.enum_kind(base):
+            return self.translate_enum(base, value, path)
+        s = self.schemas.get(base)
+        if not s or s.get("kind") != "object" or not isinstance(value, dict):
+            return value
+        target = base
+        hint = value.get(TYPE_HINT_KEY)
+        if hint is not None:
+            sub = str(hint).split(":", 1)[0]
+            if sub in self.schemas and base in self.ancestors(sub):
+                target = sub
+        fields = self.fields(target)
+        out: Dict[str, Any] = {}
+        for k, v in value.items():
+            f = fields.get(k) if k != TYPE_HINT_KEY else None
+            out[k] = self.translate_value(f.get("type", ""), v, f"{path}.{k}", depth + 1) if f else v
+        return out
+
+    # ------------------------------------------------------------- sorts
+    def default_sort(self, info: "MethodInfo") -> Tuple[Optional[str], Any, Optional[str]]:
+        """For a method that faults without a sort: (param name, default sort list, None) when the
+        catalog defines its column enum, (param name, None, explanation) when it does not, and
+        (None, None, None) for every other method."""
+        entry = SORT_REQUIRED.get((info.service, info.name))
+        if not entry:
+            return None, None, None
+        param, enum, fault = entry
+        values = self.enum_values(enum) if enum else None
+        if values:
+            usable = {n: v for n, v in values.items() if n not in NEVER_DEFAULT_SORT}
+            pick = next((n for n in DEFAULT_SORT_COLUMNS if n in usable), None) or next(iter(usable), None)
+            if pick is not None:
+                return param, [{"Column": usable[pick], "Order": 1}], None
+        why = (
+            f"{info.key} needs a sort: with {param} null or empty the server faults with \"{fault}\". "
+            + (
+                f"The spec names the column enum {enum} but does not define its names or values, "
+                if enum
+                else "The spec does not name a column enum for it, "
+            )
+            + "so no default can be sent. Pass "
+            + f'{param}=[{{"Column": <column value>, "Order": "Descending"}}] with a column you have confirmed '
+            "(Order takes Ascending, Descending, 0 or 1; Column is sent exactly as given)."
+        )
+        alt = SORT_ALTERNATIVES.get((info.service, info.name))
+        if alt:
+            why += " Alternative: " + alt
+        return param, None, why
 
     # ----------------------------------------------------------- validation
     def validate_nested(self, typ: str, value: Any, path: str, depth: int = 0) -> List[str]:
@@ -459,14 +731,20 @@ def _coerce_one(name: str, typ: str, value: Any) -> Any:
     return value  # complex types pass through; ss_stage_write checks their keys (validate_nested)
 
 
-def coerce_params(info: MethodInfo, params: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[str]]:
+def coerce_params(
+    info: MethodInfo, params: Optional[Dict[str, Any]], catalog: Optional["Catalog"] = None
+) -> Tuple[Dict[str, Any], List[str]]:
     """Validate params against the catalog. Returns (body, notes). Raises ValueError on bad input.
 
     * authTicket keys are dropped (the client adds the {} stub itself where a method needs it).
     * Unknown parameter names are rejected with the list of valid names (and a 'did you mean'
       for a case-only mismatch).
     * int, bool, Guid, Guid[] and string values are checked; DateTime accepts ISO 8601 and is
-      converted to '/Date(ms)/'. Complex types pass through unchanged here.
+      converted to '/Date(ms)/'.
+    * With a catalog, enum names are converted to integers, both for enum-typed parameters and for
+      enum-typed fields inside complex parameters (ColumnSort.Order, ColumnFilter.Operator,
+      ClipProperties.Orientation and so on). Flag enums take a list or 'A|B', OR-ed. An unknown
+      name raises ValueError listing the valid ones. Other complex values pass through unchanged.
     """
     if params is None:
         params = {}
@@ -485,11 +763,40 @@ def coerce_params(info: MethodInfo, params: Optional[Dict[str, Any]]) -> Tuple[D
             hint = lower.get(str(k).lower())
             unknown.append(f"{k} (did you mean {hint}?)" if hint else str(k))
             continue
-        body[k] = _coerce_one(k, types[k], v)
+        if catalog is not None and v is not None and (catalog.enum_kind(types[k]) or catalog.schema(_bare(types[k])[0])):
+            body[k] = catalog.translate_value(types[k], v, k)
+        else:
+            body[k] = _coerce_one(k, types[k], v)
     if unknown:
         valid = ", ".join(info.param_names) or "(none)"
         raise ValueError(f"unknown parameter(s) for {info.key}: {', '.join(unknown)}. Valid parameters: {valid}")
+    def _id_hint(k: str) -> str:
+        return " (from a search result, its ItemId, not its Id)." if k in ("itemId", "mediaItem", "mediaItemId") else "."
+
+    for k, t in info.params:
+        if t != "Guid" or k not in REQUIRED_ID_PARAMS or k in info.empty_guid_ok:
+            continue
+        v = body.get(k)
+        if v == EMPTY_GUID:
+            raise ValueError(f"parameter '{k}' is the empty GUID, which names no object. Pass the real id" + _id_hint(k))
+        # A write with the id omitted or null is bound by WCF to Guid.Empty, so it is refused the same way.
+        if v is None and info.access != "read":
+            state = "null" if k in body else "missing"
+            raise ValueError(
+                f"parameter '{k}' is {state}; the server would treat it as the empty GUID, which names no object. "
+                "Pass the real id" + _id_hint(k)
+            )
     return body, notes
+
+
+def single_item_param(info: MethodInfo) -> Optional[str]:
+    """The id parameter of a single-item Get* lookup (a Get method that returns one object and takes
+    a required id), else None. A null result from such a call means not found or no access."""
+    if not info.name.startswith("Get") or info.returns.endswith("[]") or info.returns in _SCALAR_RETURNS:
+        return None
+    if info.returns.startswith(("Dictionary", "List<", "IEnumerable", "KeyValuePair")):
+        return None
+    return next((n for n, t in info.params if t == "Guid" and n in REQUIRED_ID_PARAMS), None)
 
 
 def missing_note(info: MethodInfo, body: Dict[str, Any]) -> Optional[str]:
