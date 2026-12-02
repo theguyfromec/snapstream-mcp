@@ -58,10 +58,10 @@ CONFIG_TEMPLATE = """\
 # SnapStream MCP configuration: the API credentials for one SnapStream instance.
 #
 # How to fill this in
-#   1. Get the values from the person who holds your instance's API credentials, through
-#      1Password or another secure channel. Today each instance has ONE shared credential set
-#      (Cloud Admin > instance > Modify > API, shown after Provision API), and every call made
-#      with it runs as the single SnapStream user mapped to that API client.
+#   1. Use YOUR OWN API credentials, mapped to your own SnapStream user: every call runs as
+#      the user the client ID is mapped to. Ask your instance admin to set them up (Cloud
+#      Admin > instance > Modify > API, after Provision API) and send them through 1Password
+#      or another secure channel. Do not use or share anyone else's.
 #   2. Replace each REPLACE_ME below with the matching value. Keep the quotes.
 #   3. Save this file and close the editor.
 #   4. Run the check:  snapstream-mcp check   (or: python -m snapstream_mcp check)

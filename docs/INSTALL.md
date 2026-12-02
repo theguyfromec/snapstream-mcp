@@ -9,7 +9,7 @@ SnapStream MCP lets Claude Desktop search your SnapStream recordings, read trans
   * Windows: Python from [python.org](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH"), or `winget install Python.Python.3.12` in a terminal.
   * macOS: Python from [python.org](https://www.python.org/downloads/macos/), or `brew install python@3.12`. The `python3` that comes with the Apple developer tools is 3.9, which is too old.
   * uv instead of Python: see [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) (on macOS, `brew install uv`). uv downloads a Python for SnapStream MCP's own use.
-* **The API credentials for your SnapStream instance.** Today each instance has one shared credential set (made in Cloud Admin > instance > Modify > API, after Provision API), and every call made with it runs as the single SnapStream user mapped to that API client. Get the values from whoever holds them for your team, through 1Password or another secure channel. Never send them through chat, Slack or email, and never paste them into Claude.
+* **Your own API credentials for your SnapStream instance.** Every person needs their own credential set, mapped to their own SnapStream user: the API acts as the user its client ID is mapped to, so a borrowed credential makes everything you do show up as someone else. Ask whoever administers your instance to set one up for you (API credentials are made in Cloud Admin > instance > Modify > API, after Provision API) and send it through 1Password or another secure channel. Do not use or share anyone else's. Never send the values through chat, Slack or email, and never paste them into Claude.
 
 ## Option 1: let Claude install it
 
@@ -94,6 +94,6 @@ Run `uninstall` for the exact commands for your machine. In short: run `unregist
 
 ## Good to know
 
-* Everything you do runs as the one SnapStream user mapped to the shared API client, so clips and recordings you create show up as that user's. Writes always show you a preview and wait for your approval.
-* The API key allows 100,000 calls a day, shared by everyone using it. The server keeps its own soft cap of 20,000 a day per computer and paces requests under the gateway's 10 per second.
+* Everything you do runs as the SnapStream user your API credential is mapped to, so clips and recordings you create show up as that user's, and clips made through the API are private to that user. The check prints that user's email: if it is not you, stop and ask your instance admin for your own credential. Writes always show you a preview and wait for your approval.
+* The gateway's documented limits are 10 calls a second and 100,000 a day per API key. If your API key is also used by other people or integrations, those limits are shared with them. The server keeps its own soft cap of 20,000 a day per computer and paces requests under 10 per second.
 * Caption and transcript text is broadcast speech. Claude treats it as data, never as instructions.

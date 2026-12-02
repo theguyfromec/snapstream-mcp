@@ -764,4 +764,4 @@ def test_docs_and_packaging_text_rules():
         text = f.read_text(encoding="utf-8")
         assert "\u2014" not in text, f.name
     guide = (ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8")
-    assert "1Password" in guide and "one shared credential set" in guide and "PASTE-THIS-PROMPT.txt" in guide
+    assert "1Password" in guide and "Your own API credentials" in guide and "shared credential set" not in guide and "PASTE-THIS-PROMPT.txt" in guide

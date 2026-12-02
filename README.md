@@ -4,7 +4,7 @@ MCP server for the SnapStream tenant API (the cloud API served through AWS API G
 
 ## Install for task force members (Claude Desktop)
 
-Task force members install from one shared file, `snapstream-mcp-<version>.zip` (Slack or Drive; no GitHub needed). It holds the wheel, `install.ps1` (Windows), `install.sh` (macOS), `INSTALL.md` and `PASTE-THIS-PROMPT.txt`, a prompt to paste into Claude Desktop's Code tab so Claude runs the install. The installer puts the program in a private venv, opens a per-user `config.yaml` in a text editor for the credentials (they never go through chat), runs `check`, and registers the server in `claude_desktop_config.json` with a backup. Re-running it upgrades and keeps the config. The user guide is [docs/INSTALL.md](docs/INSTALL.md).
+Task force members install from one shared file, `snapstream-mcp-<version>.zip` (Slack or Drive; no GitHub needed). It holds the wheel, `install.ps1` (Windows), `install.sh` (macOS), `INSTALL.md` and `PASTE-THIS-PROMPT.txt`, a prompt to paste into Claude Desktop's Code tab so Claude runs the install. The installer puts the program in a private venv, opens a per-user `config.yaml` in a text editor for the credentials (they never go through chat), runs `check`, and registers the server in `claude_desktop_config.json` with a backup. Re-running it upgrades and keeps the config. Each user needs their own API credential, mapped to their own SnapStream user; never hand out one credential to a group. The user guide is [docs/INSTALL.md](docs/INSTALL.md).
 
 Build the package (standard library only, no network; reproducible bytes):
 
@@ -93,7 +93,7 @@ Optional environment variables:
 | `SNAPSTREAM_MCP_MAX_CONCURRENCY` | 4 | concurrent requests |
 | `SNAPSTREAM_MCP_RATE_PER_SEC` | 8 | token bucket refill for every API request (the gateway allows 10/s) |
 | `SNAPSTREAM_MCP_BURST` | 16 | token bucket size |
-| `SNAPSTREAM_MCP_DAILY_BUDGET` | 20000 | soft cap on API calls per UTC day (the key allows 100,000/day, shared by everyone using it) |
+| `SNAPSTREAM_MCP_DAILY_BUDGET` | 20000 | soft cap on API calls per UTC day (the documented limit is 100,000/day per API key, shared by everything that uses the key) |
 | `SNAPSTREAM_MCP_WRITE_MIN_INTERVAL` | 5 | seconds between write calls |
 | `SNAPSTREAM_MCP_MAX_RESPONSE_CHARS` | 40000 | |
 | `SNAPSTREAM_MCP_EMPTY_AUTH_TICKET` | on | send `"authTicket": {}` to the methods that need it |
