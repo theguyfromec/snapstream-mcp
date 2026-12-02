@@ -669,7 +669,7 @@ def test_package_zip_contents(build_mod, tmp_path):
         assert not any("__pycache__" in n or n.endswith((".pyc", ".jsonl")) or "secrets" in n or n.startswith("tests") for n in wnames)
         meta = wf.read(f"{dist_info}/METADATA").decode("utf-8")
         assert f"Version: {__version__}" in meta and "Requires-Python: >=3.11" in meta
-        for dep in ("mcp>=2.0", "httpx>=0.27", "pyyaml>=6.0", "pydantic>=2.0", "tzdata>=2024.1; sys_platform == 'win32'"):
+        for dep in ("mcp>=2.3", "httpx>=0.27", "pyyaml>=6.0", "pydantic>=2.0", "tzdata>=2024.1; sys_platform == 'win32'"):
             assert f"Requires-Dist: {dep}" in meta
         assert "snapstream-mcp = snapstream_mcp.cli:entry" in wf.read(f"{dist_info}/entry_points.txt").decode("utf-8")
         record = wf.read(f"{dist_info}/RECORD").decode("utf-8").splitlines()

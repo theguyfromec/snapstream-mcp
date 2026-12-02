@@ -25,26 +25,14 @@ import inspect
 import logging
 import re
 import sys
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Annotated, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
 
-try:  # mcp 2.x
-    from mcp.server.mcpserver import Context
-    from mcp.server.mcpserver import MCPServer as _Server
-except ImportError:  # pragma: no cover - mcp 1.x
-    from mcp.server.fastmcp import Context  # type: ignore[no-redef]
-    from mcp.server.fastmcp import FastMCP as _Server  # type: ignore[no-redef]
-
+from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
+from mcp.server.mcpserver import Context, Elicit, Resolve
+from mcp.server.mcpserver import MCPServer as _Server
 from mcp.types import ToolAnnotations
-
-try:
-    from mcp.server.elicitation import AcceptedElicitation
-
-    _ELICIT_OK = True
-except Exception:  # pragma: no cover - depends on installed SDK
-    AcceptedElicitation = ()  # type: ignore[assignment,misc]
-    _ELICIT_OK = False
 
 from . import __version__
 from .catalog import COUNT_NEUTRAL_PARAMS, PAIRED_COUNTS, Catalog, MethodInfo, coerce_params, missing_note, single_item_param
@@ -934,40 +922,43 @@ def _client_supports_elicitation(ctx: Any) -> bool:
     return getattr(caps, "elicitation", None) is not None
 
 
+async def _confirm_commit(token: str, ctx: Context) -> Any:
+    """Resolver for ss_commit_write: asks the user to confirm the staged write when the client
+    declared elicitation. The SDK sends the question mid-call on older protocols and as an
+    input_required round trip on 2026-07-28+, where a server cannot call the client mid-request.
+    It runs again on every round, so it only peeks at the token; the body consumes it."""
+    sw = runtime().stager.peek(token)
+    if sw is None or not _client_supports_elicitation(ctx):
+        return None  # dead token (the body refuses it) or no client to ask (token-only commit)
+    return Elicit(f"Confirm SnapStream write:\n\n{sw.preview}\n\nSend it now?", _ConfirmWrite)
+
+
 @_write_tool(annotations=COMMIT, meta=COMMIT_META)
-async def ss_commit_write(token: str, ctx: Context) -> Dict[str, Any]:
+async def ss_commit_write(
+    token: str,
+    confirmation: Annotated[ElicitationResult[_ConfirmWrite], Resolve(_confirm_commit)] = None,
+) -> Dict[str, Any]:
     """Execute a staged write. THIS IS THE ONLY TOOL THAT CHANGES SNAPSTREAM.
     Sends exactly the payload frozen by ss_stage_write, once, through the write throttle, and
     records it in the audit log. The token is consumed by any attempt; re-stage to retry.
     Only call after the user has approved the preview. Where the client supports elicitation,
     the user is asked to confirm again inside this call."""
+    # Fail closed: once the user was asked, only an accept with confirm == True sends. A prompt
+    # that errors (timeout, transport, a reply off the schema) fails the call before this body.
+    if confirmation is None or (isinstance(confirmation, AcceptedElicitation) and confirmation.data is None):
+        mode = "unsupported"  # direct call, or the resolver found nobody to ask
+    elif isinstance(confirmation, AcceptedElicitation):
+        mode = "accepted" if getattr(confirmation.data, "confirm", False) is True else "declined"
+    else:
+        mode = "canceled" if confirmation.action == "cancel" else "declined"
     rt = runtime()
     sw, err = rt.stager.take(token)
     if err:
         return err
     assert sw is not None
-    mode = "unsupported"
-    if _ELICIT_OK and _client_supports_elicitation(ctx):
-        # The client declared elicitation, so it must confirm. Fail closed: a decline, a cancel,
-        # an accept without confirm == True, or any error (timeout, transport failure, a reply
-        # that does not match the schema) sends nothing.
-        confirmed = False
-        try:
-            res = await ctx.elicit(message=f"Confirm SnapStream write:\n\n{sw.preview}\n\nSend it now?", schema=_ConfirmWrite)
-            if isinstance(res, AcceptedElicitation):
-                confirmed = getattr(res.data, "confirm", False) is True
-                mode = "accepted" if confirmed else "declined"
-            else:
-                mode = "canceled" if getattr(res, "action", "") == "cancel" else "declined"
-        except Exception as exc:  # noqa: BLE001 - any elicitation failure counts as not confirmed
-            mode = f"error:{type(exc).__name__}"
-        if not confirmed:
-            rt.stager.audit_write("commit_declined", sw, elicit_mode=mode)
-            reason = (
-                "The user declined." if mode in ("declined", "canceled")
-                else "The confirmation prompt failed, so nothing was sent."
-            )
-            return {"status": "aborted", "method": sw.key, "elicit_mode": mode, "reason": f"{reason} The token is spent; stage again to retry."}
+    if mode not in ("accepted", "unsupported"):
+        rt.stager.audit_write("commit_declined", sw, elicit_mode=mode)
+        return {"status": "aborted", "method": sw.key, "elicit_mode": mode, "reason": "The user declined. The token is spent; stage again to retry."}
     try:
         client = rt.client()
     except ConfigError as exc:
