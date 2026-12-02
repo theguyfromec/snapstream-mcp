@@ -575,8 +575,8 @@ class Catalog:
         return one(value)
 
     def translate_value(self, typ: str, value: Any, path: str, depth: int = 0) -> Any:
-        """Convert enum names to integers anywhere in a value of type typ: the value itself when typ
-        is an enum, and every enum-typed field of a complex value (nested objects and arrays, with
+        """Convert enum names to integers and ISO 8601 date-times to '/Date(ms)/' anywhere in a value
+        of type typ: the value itself, and every enum- or DateTime-typed field of a complex value (nested objects and arrays, with
         __type selecting a subtype). Keys the schema does not know are left alone (ss_stage_write
         reports them). Returns a new value; raises ValueError on an unknown enum name."""
         if value is None or depth > MAX_NESTED_DEPTH + 2:
@@ -589,6 +589,11 @@ class Catalog:
             return [self.translate_value(elem, v, f"{path}[{i}]", depth + 1) for i, v in enumerate(value)]
         if self.enum_kind(base):
             return self.translate_enum(base, value, path)
+        if base == "DateTime":  # WCF rejects the whole body (HTTP 400) on an ISO string anywhere in it
+            try:
+                return to_wcf_date(value)
+            except ValueError as exc:
+                raise ValueError(f"'{path}' must be an ISO 8601 date-time ({exc})") from None
         s = self.schemas.get(base)
         if not s or s.get("kind") != "object" or not isinstance(value, dict):
             return value
@@ -744,7 +749,8 @@ def coerce_params(
     * With a catalog, enum names are converted to integers, both for enum-typed parameters and for
       enum-typed fields inside complex parameters (ColumnSort.Order, ColumnFilter.Operator,
       ClipProperties.Orientation and so on). Flag enums take a list or 'A|B', OR-ed. An unknown
-      name raises ValueError listing the valid ones. Other complex values pass through unchanged.
+      name raises ValueError listing the valid ones. DateTime fields inside complex parameters are
+      converted to '/Date(ms)/' too. Other complex values pass through unchanged.
     """
     if params is None:
         params = {}

@@ -763,3 +763,17 @@ def test_search_guide_fields_reach_the_airing_id(rt, api):
     hit = out["result"]["Results"][0]
     assert hit == {"Airing": {"Id": GUID}, "Channel": {"Callsign": "KPRC"}}, out
     assert not out.get("fields_unmatched")
+
+
+def test_stage_converts_dates_nested_in_complex_params(rt):
+    base = {"Id": GUID, "ChannelId": GUID, "FolderId": GUID, "FolderPathId": GUID, "Filename": "f.mp4"}
+    item = {**base, "Title": "T", "ClipStartTime": "2026-12-02T20:18:04.293Z", "OriginalAirDate": "/Date(1536537600000)/",
+            "Tags": ["a"]}
+    staged = server.ss_stage_write("Library", "SaveMediaItem", {"item": item})
+    assert staged["status"] == "staged", staged
+    body = json.loads(rt.stager._staged[staged["token"]].payload_json)["item"]
+    assert body["ClipStartTime"] == "/Date(1796242684293)/"  # ISO in a complex param: the server 400s on it
+    assert body["OriginalAirDate"] == "/Date(1536537600000)/"  # already WCF: untouched
+    assert body["Title"] == "T" and body["Tags"] == ["a"]
+    bad = server.ss_stage_write("Library", "SaveMediaItem", {"item": {**base, "ClipStartTime": "yesterday"}})
+    assert bad["status"] == "refused" and "item.ClipStartTime" in json.dumps(bad)
