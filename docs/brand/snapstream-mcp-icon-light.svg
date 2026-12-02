@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>SnapStream MCP</title>
+  <rect width="512" height="512" rx="112" fill="#ffffff"/>
+  <ellipse cx="256" cy="256" rx="178" ry="118" transform="rotate(-18 256 256)" fill="none" stroke="#009ade" stroke-width="40"/>
+  <path d="M156,302 L256,252 L356,202" fill="none" stroke="#0d1a24" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="156" cy="302" r="30" fill="#0d1a24"/>
+  <circle cx="256" cy="252" r="30" fill="#0d1a24"/>
+  <circle cx="356" cy="202" r="30" fill="#0d1a24"/>
+</svg>
