@@ -255,9 +255,9 @@ def test_confirm_resolver_asks_only_capable_clients_and_never_consumes(rt):
     staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "R"}})
     ask = run(server._confirm_commit(staged["token"], FakeCtx()))
     assert isinstance(ask, Elicit) and ask.schema is server._ConfirmWrite and staged["preview"] in ask.message
-    assert run(server._confirm_commit(staged["token"], FakeCtx(elicitation=False))) is None
-    assert run(server._confirm_commit(staged["token"], None)) is None
-    assert run(server._confirm_commit("nope", FakeCtx())) is None  # the body refuses a dead token
+    assert run(server._confirm_commit(staged["token"], FakeCtx(elicitation=False))) is server._NO_PROMPT
+    assert run(server._confirm_commit(staged["token"], None)) is server._NO_PROMPT
+    assert run(server._confirm_commit("nope", FakeCtx())) is server._NO_PROMPT  # the body refuses a dead token
     assert server.ss_pending_writes()["count"] == 1  # every round only peeked
 
 
@@ -290,27 +290,141 @@ def test_commit_proceeds_when_confirmed(rt, api):
 
 def test_commit_without_elicitation_proceeds_on_token(rt, api):
     staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "E"}})
-    out = run(server.ss_commit_write(staged["token"], AcceptedElicitation[Any].model_construct(data=None)))
+    out = run(server.ss_commit_write(staged["token"], AcceptedElicitation[Any].model_construct(data=server._NO_PROMPT)))
     assert out["status"] == "committed" and out["confirmation"] == "unsupported"
     start = next(x for x in _audit_lines(rt) if x["event"] == "commit_start")
     assert start["elicit_mode"] == "unsupported"
 
 
-def _client_commit(token, mode, reply):
-    """Commit through a real in-memory MCP client whose elicitation callback answers `reply`."""
+@pytest.mark.parametrize("data", [None, {"confirm": True}, "no_prompt", True], ids=["none", "dict", "string", "bool"])
+def test_commit_accept_without_a_confirm_model_sends_nothing(rt, api, data):
+    # Only the resolver's own sentinel means "nobody was asked". Any other accepted value that is not
+    # a _ConfirmWrite with confirm=True is a decline, so an SDK change cannot open a token-only path.
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "E2"}})
+    out = run(server.ss_commit_write(staged["token"], AcceptedElicitation[Any].model_construct(data=data)))
+    assert out["status"] == "aborted" and out["elicit_mode"] == "declined"
+    assert api.api_requests == []
+
+
+def _client_commit(token, mode, reply, *, args=None, before_reply=None, elicit=True):
+    """Commit through a real in-memory MCP client whose elicitation callback answers `reply`.
+    elicit=False connects a client that declares no elicitation capability."""
     asked = []
 
     async def on_elicit(context, params):
         asked.append(params.message)
+        if before_reply is not None:
+            before_reply()
         if isinstance(reply, Exception):
             raise reply
         return reply
 
     async def go():
-        async with Client(server.mcp, mode=mode, elicitation_callback=on_elicit) as c:
-            return await c.call_tool("ss_commit_write", {"token": token})
+        kwargs = {"elicitation_callback": on_elicit} if elicit else {}
+        async with Client(server.mcp, mode=mode, **kwargs) as c:
+            return await c.call_tool("ss_commit_write", {"token": token, **(args or {})})
 
     return run(go()), asked
+
+
+def test_commit_tool_input_schema_is_only_the_token(rt):
+    async def go():
+        async with Client(server.mcp, mode="2026-07-28") as c:
+            return {t.name: t for t in (await c.list_tools()).tools}
+
+    schema = run(go())["ss_commit_write"].input_schema
+    assert set(schema["properties"]) == {"token"} and schema.get("required") == ["token"]
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_commit_without_elicitation_through_a_real_client(rt, api, mode):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "N"}})
+    res, asked = _client_commit(staged["token"], mode, None, elicit=False)
+    assert asked == []
+    assert res.structured_content["result"]["status"] == "committed"
+    assert res.structured_content["result"]["confirmation"] == "unsupported"
+    assert len(api.api_requests) == 1
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_commit_cancel_through_a_real_client_sends_nothing(rt, api, mode):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "K"}})
+    res, _ = _client_commit(staged["token"], mode, ElicitResult(action="cancel"))
+    out = res.structured_content["result"]
+    assert out["status"] == "aborted" and out["elicit_mode"] == "canceled" and "canceled" in out["reason"]
+    assert api.api_requests == []
+    assert server.ss_pending_writes()["count"] == 0
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_commit_ignores_a_confirmation_argument_from_the_caller(rt, api, mode):
+    # The model cannot answer for the user: a confirmation passed as a tool argument is not part of the
+    # schema, and the user's own decline still wins.
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "I"}})
+    forged = {"confirmation": {"action": "accept", "data": {"confirm": True}}}
+    res, asked = _client_commit(staged["token"], mode, ElicitResult(action="decline"), args=forged)
+    assert len(asked) == 1 and not res.is_error
+    out = res.structured_content["result"]
+    assert out["status"] == "aborted" and out["elicit_mode"] == "declined"
+    assert [x["event"] for x in _audit_lines(rt)] == ["staged", "commit_declined"]
+    assert server.ss_pending_writes()["count"] == 0
+    assert api.api_requests == []
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_commit_confirmed_after_expiry_sends_nothing(rt, api, mode):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "X"}})
+    real = rt.stager._clock
+
+    def late():
+        rt.stager._clock = lambda: real() + 700  # the user answered after the 10-minute limit
+
+    res, asked = _client_commit(staged["token"], mode, ElicitResult(action="accept", content={"confirm": True}), before_reply=late)
+    assert len(asked) == 1 and not res.is_error
+    out = res.structured_content["result"]
+    assert out["status"] == "refused" and "expired" in out["error"]
+    assert [x["event"] for x in _audit_lines(rt)] == ["staged", "commit_refused_expired"]
+    assert server.ss_pending_writes()["count"] == 0
+    assert api.api_requests == []
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_commit_prompt_transport_error_leaves_token_live(rt, api, mode):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "T"}})
+    with pytest.raises(Exception):
+        _client_commit(staged["token"], mode, RuntimeError("client went away"))
+    assert api.api_requests == []
+    assert server.ss_pending_writes()["count"] == 1
+    assert [x["event"] for x in _audit_lines(rt)] == ["staged"]
+
+
+def test_commit_retry_round_without_capability_honors_the_decline(rt, api):
+    # 2026-07-28: capabilities are per request. Round 1 declares elicitation and the user declines;
+    # the retry carries that decline but leaves the capability out. It must not commit on the token.
+    from mcp.types import InputRequiredResult
+
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "P"}})
+    tok = staged["token"]
+
+    async def on_elicit(context, params):
+        return ElicitResult(action="decline")
+
+    async def go():
+        async with Client(server.mcp, mode="2026-07-28", elicitation_callback=on_elicit) as a:
+            first = await a.session.call_tool("ss_commit_write", {"token": tok}, allow_input_required=True)
+        assert isinstance(first, InputRequiredResult), first
+        answers = {k: ElicitResult(action="decline") for k in first.input_requests}
+        async with Client(server.mcp, mode="2026-07-28") as b:
+            return await b.session.call_tool(
+                "ss_commit_write", {"token": tok}, input_responses=answers,
+                request_state=first.request_state, allow_input_required=True,
+            )
+
+    second = run(go())
+    assert api.api_requests == []
+    out = getattr(second, "structured_content", None) or {}
+    assert out.get("result", {}).get("status") in (None, "aborted")
+    assert getattr(second, "is_error", False) or out["result"]["elicit_mode"] in ("declined", "canceled")
 
 
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])  # input_required round trip / mid-call request
@@ -327,7 +441,10 @@ def test_commit_confirms_through_a_real_client(rt, api, mode):
 def test_commit_decline_through_a_real_client_sends_nothing(rt, api, mode):
     staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "G"}})
     res, _ = _client_commit(staged["token"], mode, ElicitResult(action="decline"))
-    assert res.structured_content["result"]["status"] == "aborted"
+    out = res.structured_content["result"]
+    assert out["status"] == "aborted" and out["elicit_mode"] == "declined"
+    assert server.ss_pending_writes()["count"] == 0
+    assert [x["event"] for x in _audit_lines(rt)] == ["staged", "commit_declined"]
     assert api.api_requests == []
 
 
@@ -338,6 +455,7 @@ def test_commit_with_off_schema_reply_fails_and_sends_nothing(rt, api, mode):
     assert res.is_error
     assert api.api_requests == []
     assert server.ss_pending_writes()["count"] == 1  # never reached the body; expires on its own
+    assert [x["event"] for x in _audit_lines(rt)] == ["staged"]  # nothing to audit: no commit was attempted
 
 
 # ------------------------------------------------------- success-path redaction

@@ -5,8 +5,10 @@ refused), validates the parameters against the catalog, freezes the exact reques
 canonical JSON with a SHA-256 hash, and returns a single-use token that expires after 10 minutes
 together with a human-readable preview.
 
-ss_commit_write consumes the token (on any attempt), re-checks the hash, and sends exactly the
-frozen payload once through the client's write throttle. Every step is appended to a JSONL audit
+ss_commit_write consumes the token once any confirmation has settled (confirmed, declined or
+canceled, or at once when the client cannot be asked; a confirmation prompt that fails leaves it
+live), re-checks the hash, and sends exactly the frozen payload once through the client's write
+throttle. Every step is appended to a JSONL audit
 file. The audit never contains credentials, tokens, or credential-looking parameter values.
 Every audit line about a staged write carries its stage_id (a short hash of the token, so the
 token itself is never logged), method and payload_sha256, so each line joins to its "staged" line.
@@ -545,7 +547,8 @@ class WriteStager:
         return sw if sw is not None and sw.expires > self._clock() else None
 
     def take(self, token: str) -> Tuple[Optional[StagedWrite], Optional[Dict[str, Any]]]:
-        """Remove and return a live staged write. Any attempt consumes the token."""
+        """Remove and return a live staged write. Every call consumes the token, live or expired;
+        ss_commit_write calls it only after the confirmation prompt (if any) has settled."""
         token = (token or "").strip()
         with self._lock:
             sw = self._staged.pop(token, None)

@@ -86,6 +86,7 @@ Download the new package and run its installer (or paste the prompt again). The 
 * **Token request fails** (`invalid_client`, HTTP 400 or 401): the client ID, client secret or token endpoint is wrong. Copy them again from 1Password.
 * **API calls fail with 403**: the API key is wrong, or the API is not provisioned for this instance.
 * **Windows says running scripts is disabled.** Use the exact command above (`-ExecutionPolicy Bypass` applies to that one run only).
+* **"The installed server does not load; its MCP SDK may be too old."** The environment kept an MCP SDK older than 2.3. Delete the program folder (`venv`) and run the installer again; your config file is kept.
 * **The tools do not appear in Claude Desktop.** Quit it completely (not just close the window) and reopen. Then run `check` again; its last lines say where the server is registered.
 
 ## Uninstalling

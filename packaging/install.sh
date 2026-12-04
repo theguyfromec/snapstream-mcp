@@ -162,6 +162,8 @@ else
 fi
 
 "$VENV_PY" -m snapstream_mcp --version || stop_install "The installed program does not start (see the messages above)." 1
+# Load the server module too: it needs the MCP SDK version the package requires.
+"$VENV_PY" -c 'import snapstream_mcp.server' || stop_install "The installed server does not load; its MCP SDK may be too old (see the messages above)." 1
 
 # --------------------------------------------------------------------------- setup
 if [ "$NO_OPEN" -eq 1 ]; then

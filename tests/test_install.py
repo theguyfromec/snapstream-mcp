@@ -621,11 +621,11 @@ def test_parser_defaults_to_serve_and_reports_version(capsys):
     assert "from .cli import main" in main_src
 
 
-def test_version_is_020_everywhere():
+def test_version_is_021_everywhere():
     import tomllib
 
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == "0.2.0" == pyproject["project"]["version"]
+    assert __version__ == "0.2.1" == pyproject["project"]["version"]
     assert pyproject["project"]["scripts"]["snapstream-mcp"] == "snapstream_mcp.cli:entry"
 
 
@@ -669,7 +669,7 @@ def test_package_zip_contents(build_mod, tmp_path):
         assert not any("__pycache__" in n or n.endswith((".pyc", ".jsonl")) or "secrets" in n or n.startswith("tests") for n in wnames)
         meta = wf.read(f"{dist_info}/METADATA").decode("utf-8")
         assert f"Version: {__version__}" in meta and "Requires-Python: >=3.11" in meta
-        for dep in ("mcp>=2.3", "httpx>=0.27", "pyyaml>=6.0", "pydantic>=2.0", "tzdata>=2024.1; sys_platform == 'win32'"):
+        for dep in ("mcp>=2.3,<3", "httpx>=0.27", "pyyaml>=6.0", "pydantic>=2.0", "tzdata>=2024.1; sys_platform == 'win32'"):
             assert f"Requires-Dist: {dep}" in meta
         assert "snapstream-mcp = snapstream_mcp.cli:entry" in wf.read(f"{dist_info}/entry_points.txt").decode("utf-8")
         record = wf.read(f"{dist_info}/RECORD").decode("utf-8").splitlines()
@@ -712,6 +712,7 @@ def test_installers_use_the_same_folders_as_the_package():
         assert "-m snapstream_mcp" in text or "@cli" in text
         assert "check --offline --quiet" in text and "register" in text and "setup" in text
         assert "3, 11" in text  # the version gate
+        assert "import snapstream_mcp.server" in text  # the SDK load check after install
     assert "-NoWait" in (ROOT / "packaging" / "PASTE-THIS-PROMPT.txt").read_text(encoding="utf-8")
 
 

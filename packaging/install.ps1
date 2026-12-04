@@ -171,6 +171,9 @@ if ($hasPip) {
 $cli = @('-m', 'snapstream_mcp')
 & $venvPy @cli --version
 if ($LASTEXITCODE -ne 0) { Stop-Install "The installed program does not start (see the messages above)." 1 }
+# Load the server module too: it needs the MCP SDK version the package requires.
+& $venvPy -c "import snapstream_mcp.server"
+if ($LASTEXITCODE -ne 0) { Stop-Install "The installed server does not load; its MCP SDK may be too old (see the messages above)." 1 }
 
 # ----------------------------------------------------------------------------- setup
 $setupArgs = @('setup')

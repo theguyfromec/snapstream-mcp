@@ -922,15 +922,36 @@ def _client_supports_elicitation(ctx: Any) -> bool:
     return getattr(caps, "elicitation", None) is not None
 
 
+_NO_PROMPT = object()
+"""Returned by _confirm_commit when nobody is asked. The SDK hands a plain resolver return to the
+tool as AcceptedElicitation(data=<value>) without validation, so the body tells this case apart
+by identity. Plain returns are never persisted in request_state, so a client cannot supply it."""
+
+
 async def _confirm_commit(token: str, ctx: Context) -> Any:
     """Resolver for ss_commit_write: asks the user to confirm the staged write when the client
     declared elicitation. The SDK sends the question mid-call on older protocols and as an
     input_required round trip on 2026-07-28+, where a server cannot call the client mid-request.
-    It runs again on every round, so it only peeks at the token; the body consumes it."""
+    It runs again on every round, so it only peeks at the token; the body consumes it.
+    On 2026-07-28+ a client declares its capabilities per request, so a retry round that carries
+    answers or request state is always asked again: the SDK then reads the recorded answer (a
+    decline stays a decline) instead of letting a capability-less retry commit on the token."""
     sw = runtime().stager.peek(token)
-    if sw is None or not _client_supports_elicitation(ctx):
-        return None  # dead token (the body refuses it) or no client to ask (token-only commit)
+    if sw is None:
+        return _NO_PROMPT  # dead token: the body refuses it
+    if not (_client_supports_elicitation(ctx) or _is_retry_round(ctx)):
+        return _NO_PROMPT  # no client to ask: token-only commit
     return Elicit(f"Confirm SnapStream write:\n\n{sw.preview}\n\nSend it now?", _ConfirmWrite)
+
+
+def _is_retry_round(ctx: Any) -> bool:
+    """True when this request carries input_required answers or request state (a retry round)."""
+    if ctx is None:
+        return False
+    try:
+        return bool(getattr(ctx, "input_responses", None) or getattr(ctx, "request_state", None))
+    except Exception:  # noqa: BLE001 - outside a request there is nothing to retry
+        return False
 
 
 @_write_tool(annotations=COMMIT, meta=COMMIT_META)
@@ -940,15 +961,19 @@ async def ss_commit_write(
 ) -> Dict[str, Any]:
     """Execute a staged write. THIS IS THE ONLY TOOL THAT CHANGES SNAPSTREAM.
     Sends exactly the payload frozen by ss_stage_write, once, through the write throttle, and
-    records it in the audit log. The token is consumed by any attempt; re-stage to retry.
-    Only call after the user has approved the preview. Where the client supports elicitation,
-    the user is asked to confirm again inside this call."""
-    # Fail closed: once the user was asked, only an accept with confirm == True sends. A prompt
-    # that errors (timeout, transport, a reply off the schema) fails the call before this body.
-    if confirmation is None or (isinstance(confirmation, AcceptedElicitation) and confirmation.data is None):
+    records it in the audit log. Only call after the user has approved the preview. Where the
+    client supports elicitation, the user is asked to confirm again inside this call. Once the
+    confirmation is settled the token is spent, whether the write is sent or declined; re-stage
+    to retry. If the confirmation prompt itself fails (timeout, transport error, a reply off the
+    schema), nothing is sent and the token stays live until it expires or is canceled."""
+    # Fail closed: only a direct call or the resolver's own no-prompt sentinel commits on the
+    # token alone; once the user was asked, only an accept with confirm == True sends. A prompt
+    # that errors fails the call before this body runs.
+    if confirmation is None or (isinstance(confirmation, AcceptedElicitation) and confirmation.data is _NO_PROMPT):
         mode = "unsupported"  # direct call, or the resolver found nobody to ask
     elif isinstance(confirmation, AcceptedElicitation):
-        mode = "accepted" if getattr(confirmation.data, "confirm", False) is True else "declined"
+        data = confirmation.data
+        mode = "accepted" if isinstance(data, _ConfirmWrite) and data.confirm is True else "declined"
     else:
         mode = "canceled" if confirmation.action == "cancel" else "declined"
     rt = runtime()
@@ -958,7 +983,8 @@ async def ss_commit_write(
     assert sw is not None
     if mode not in ("accepted", "unsupported"):
         rt.stager.audit_write("commit_declined", sw, elicit_mode=mode)
-        return {"status": "aborted", "method": sw.key, "elicit_mode": mode, "reason": "The user declined. The token is spent; stage again to retry."}
+        who = "The user canceled the confirmation." if mode == "canceled" else "The user declined."
+        return {"status": "aborted", "method": sw.key, "elicit_mode": mode, "reason": f"{who} The token is spent; stage again to retry."}
     try:
         client = rt.client()
     except ConfigError as exc:
