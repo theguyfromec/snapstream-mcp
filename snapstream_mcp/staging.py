@@ -538,6 +538,12 @@ class WriteStager:
         }
 
     # ----------------------------------------------------------------- commit
+    def peek(self, token: str) -> Optional[StagedWrite]:
+        """Return a live staged write without consuming its token, or None."""
+        with self._lock:
+            sw = self._staged.get((token or "").strip())
+        return sw if sw is not None and sw.expires > self._clock() else None
+
     def take(self, token: str) -> Tuple[Optional[StagedWrite], Optional[Dict[str, Any]]]:
         """Remove and return a live staged write. Any attempt consumes the token."""
         token = (token or "").strip()

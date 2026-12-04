@@ -231,44 +231,44 @@ def test_api_catalog_and_describe(rt):
 
 # ------------------------------------------------------------ commit confirmation
 from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation, DeclinedElicitation  # noqa: E402
-from mcp.types import ClientCapabilities, ElicitationCapability  # noqa: E402
+from typing import Any  # noqa: E402
+
+from mcp.client import Client  # noqa: E402
+from mcp.server.mcpserver import Elicit  # noqa: E402
+from mcp.types import ClientCapabilities, ElicitationCapability, ElicitResult  # noqa: E402
 
 from .conftest import FAKE_CLIENT_ID  # noqa: E402
 
 
 class FakeCtx:
-    """Stands in for the MCP request Context: declared capabilities plus a scripted elicit()."""
+    """Stands in for the MCP request Context: just the declared capabilities."""
 
-    def __init__(self, reply=None, *, raises=None, elicitation=True):
+    def __init__(self, *, elicitation=True):
         self.client_capabilities = ClientCapabilities(elicitation=ElicitationCapability() if elicitation else None)
-        self.reply = reply
-        self.raises = raises
-        self.calls = 0
-
-    async def elicit(self, message, schema):
-        self.calls += 1
-        if self.raises is not None:
-            raise self.raises
-        return self.reply
 
 
 def _audit_lines(rt):
     return [json.loads(x) for x in rt.settings.audit_file.read_text(encoding="utf-8").splitlines()]
 
 
-@pytest.mark.parametrize("ctx_factory,mode", [
-    (lambda: FakeCtx(DeclinedElicitation()), "declined"),
-    (lambda: FakeCtx(CancelledElicitation()), "canceled"),
-    (lambda: FakeCtx(AcceptedElicitation(data=server._ConfirmWrite(confirm=False))), "declined"),
-    (lambda: FakeCtx(raises=ValueError("Received an accepted elicitation whose content does not match the requested schema")), "error:ValueError"),
-    (lambda: FakeCtx(raises=TimeoutError("no reply")), "error:TimeoutError"),
-    (lambda: FakeCtx(raises=RuntimeError("transport closed")), "error:RuntimeError"),
-], ids=["declined", "canceled", "accept_confirm_false", "accept_bad_schema", "timeout", "transport_error"])
-def test_commit_fails_closed_unless_confirmed(rt, api, ctx_factory, mode):
+def test_confirm_resolver_asks_only_capable_clients_and_never_consumes(rt):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "R"}})
+    ask = run(server._confirm_commit(staged["token"], FakeCtx()))
+    assert isinstance(ask, Elicit) and ask.schema is server._ConfirmWrite and staged["preview"] in ask.message
+    assert run(server._confirm_commit(staged["token"], FakeCtx(elicitation=False))) is None
+    assert run(server._confirm_commit(staged["token"], None)) is None
+    assert run(server._confirm_commit("nope", FakeCtx())) is None  # the body refuses a dead token
+    assert server.ss_pending_writes()["count"] == 1  # every round only peeked
+
+
+@pytest.mark.parametrize("outcome,mode", [
+    (DeclinedElicitation(), "declined"),
+    (CancelledElicitation(), "canceled"),
+    (AcceptedElicitation(data=server._ConfirmWrite(confirm=False)), "declined"),
+], ids=["declined", "canceled", "accept_confirm_false"])
+def test_commit_fails_closed_unless_confirmed(rt, api, outcome, mode):
     staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "C"}})
-    ctx = ctx_factory()
-    out = run(server.ss_commit_write(staged["token"], ctx))
-    assert ctx.calls == 1
+    out = run(server.ss_commit_write(staged["token"], outcome))
     assert out["status"] == "aborted" and out["elicit_mode"] == mode
     assert api.api_requests == []  # nothing was sent
     assert server.ss_pending_writes()["count"] == 0
@@ -281,22 +281,63 @@ def test_commit_fails_closed_unless_confirmed(rt, api, ctx_factory, mode):
 
 def test_commit_proceeds_when_confirmed(rt, api):
     staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "D"}})
-    ctx = FakeCtx(AcceptedElicitation(data=server._ConfirmWrite(confirm=True)))
-    out = run(server.ss_commit_write(staged["token"], ctx))
+    out = run(server.ss_commit_write(staged["token"], AcceptedElicitation(data=server._ConfirmWrite(confirm=True))))
     assert out["status"] == "committed" and out["confirmation"] == "accepted"
     assert len(api.api_requests) == 1
     start = next(x for x in _audit_lines(rt) if x["event"] == "commit_start")
     assert start["elicit_mode"] == "accepted" and start["stage_id"] == staged["stage_id"]
 
 
-def test_commit_without_declared_elicitation_proceeds_on_token(rt, api):
+def test_commit_without_elicitation_proceeds_on_token(rt, api):
     staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "E"}})
-    ctx = FakeCtx(raises=AssertionError("must not be asked"), elicitation=False)
-    out = run(server.ss_commit_write(staged["token"], ctx))
-    assert ctx.calls == 0
+    out = run(server.ss_commit_write(staged["token"], AcceptedElicitation[Any].model_construct(data=None)))
     assert out["status"] == "committed" and out["confirmation"] == "unsupported"
     start = next(x for x in _audit_lines(rt) if x["event"] == "commit_start")
     assert start["elicit_mode"] == "unsupported"
+
+
+def _client_commit(token, mode, reply):
+    """Commit through a real in-memory MCP client whose elicitation callback answers `reply`."""
+    asked = []
+
+    async def on_elicit(context, params):
+        asked.append(params.message)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    async def go():
+        async with Client(server.mcp, mode=mode, elicitation_callback=on_elicit) as c:
+            return await c.call_tool("ss_commit_write", {"token": token})
+
+    return run(go()), asked
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])  # input_required round trip / mid-call request
+def test_commit_confirms_through_a_real_client(rt, api, mode):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "F"}})
+    res, asked = _client_commit(staged["token"], mode, ElicitResult(action="accept", content={"confirm": True}))
+    assert len(asked) == 1 and staged["preview"] in asked[0]
+    assert res.structured_content["result"]["status"] == "committed"
+    assert res.structured_content["result"]["confirmation"] == "accepted"
+    assert len(api.api_requests) == 1
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_commit_decline_through_a_real_client_sends_nothing(rt, api, mode):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "G"}})
+    res, _ = _client_commit(staged["token"], mode, ElicitResult(action="decline"))
+    assert res.structured_content["result"]["status"] == "aborted"
+    assert api.api_requests == []
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_commit_with_off_schema_reply_fails_and_sends_nothing(rt, api, mode):
+    staged = server.ss_stage_write("Library", "SaveBookmark", {"item": {"ClipTitle": "H"}})
+    res, _ = _client_commit(staged["token"], mode, ElicitResult(action="accept", content={"confirm": "maybe"}))
+    assert res.is_error
+    assert api.api_requests == []
+    assert server.ss_pending_writes()["count"] == 1  # never reached the body; expires on its own
 
 
 # ------------------------------------------------------- success-path redaction
@@ -763,3 +804,17 @@ def test_search_guide_fields_reach_the_airing_id(rt, api):
     hit = out["result"]["Results"][0]
     assert hit == {"Airing": {"Id": GUID}, "Channel": {"Callsign": "KPRC"}}, out
     assert not out.get("fields_unmatched")
+
+
+def test_stage_converts_dates_nested_in_complex_params(rt):
+    base = {"Id": GUID, "ChannelId": GUID, "FolderId": GUID, "FolderPathId": GUID, "Filename": "f.mp4"}
+    item = {**base, "Title": "T", "ClipStartTime": "2026-12-02T20:18:04.293Z", "OriginalAirDate": "/Date(1536537600000)/",
+            "Tags": ["a"]}
+    staged = server.ss_stage_write("Library", "SaveMediaItem", {"item": item})
+    assert staged["status"] == "staged", staged
+    body = json.loads(rt.stager._staged[staged["token"]].payload_json)["item"]
+    assert body["ClipStartTime"] == "/Date(1796242684293)/"  # ISO in a complex param: the server 400s on it
+    assert body["OriginalAirDate"] == "/Date(1536537600000)/"  # already WCF: untouched
+    assert body["Title"] == "T" and body["Tags"] == ["a"]
+    bad = server.ss_stage_write("Library", "SaveMediaItem", {"item": {**base, "ClipStartTime": "yesterday"}})
+    assert bad["status"] == "refused" and "item.ClipStartTime" in json.dumps(bad)
